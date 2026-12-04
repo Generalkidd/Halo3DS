@@ -117,6 +117,7 @@ enum
 	_render_model_first_person_bit,
 #ifdef HALO_N3DS
     _render_model_native_scenery_bit,
+    _render_model_native_unit_bit,
 #endif
 	NUMBER_OF_RENDER_MODEL_FLAGS
 };
@@ -1364,6 +1365,8 @@ void render_model(
 		model_parameters.skinning.node_matrix_count = model->nodes.count;
 		model_parameters.geometry_flags = 0;
 #ifdef HALO_N3DS
+        if(TEST_FLAG(flags,_render_model_native_unit_bit) && level_of_detail_pixels < 140.f)
+            model_parameters.geometry_flags |= N3DS_GEOMETRY_VERTEX_DIFFUSE;
         /* Native-only packet bits survive the transparent queue. Never apply
          * scenery reductions to actors, first-person weapons or sky packets. */
         if(TEST_FLAG(flags,_render_model_native_scenery_bit) && !TEST_FLAG(flags,_render_model_immediate_bit)) {
@@ -1371,6 +1374,8 @@ void render_model(
             int foliage=native_foliage_model(model_index);
             model_parameters.geometry_flags|=1u<<16;
             if(foliage)model_parameters.geometry_flags|=1u<<17;
+            /* Overlapping foliage cutouts are expensive even close to the camera. */
+            if(foliage || level_of_detail_pixels < 96.f) model_parameters.geometry_flags |= N3DS_GEOMETRY_VERTEX_DIFFUSE;
 #ifdef HALO_N3DS_RENDERER_TESTS
             const char *name=tag_get_name(model_index);
             static long seen_models[64];static unsigned int seen_count;unsigned int n;

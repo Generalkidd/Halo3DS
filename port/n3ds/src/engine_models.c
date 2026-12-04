@@ -1224,9 +1224,15 @@ static void model_draw_immediate(struct shader *shader, short permutation,
     int sampled=rigid && !(++material_sequence&31);
     long long material_stamps[5];if(sampled) material_stamps[0]=MODEL_PROFILE_TICKS();
 #endif
-    if(model_definition) native_material=model_material(model_definition,permutation,rigid && !(parameters.geometry_flags&(1u<<4)));
+    /* Foliage and background models keep their base texture, cutout, tint and
+     * map lighting. Close characters retain their detail and reflection maps. */
+    int vertex_diffuse = !!(parameters.geometry_flags & N3DS_GEOMETRY_VERTEX_DIFFUSE) &&
+        !parameters.effect.type && !first_person_active;
+    if(model_definition) native_material=model_material(model_definition,permutation,
+        rigid && !(parameters.geometry_flags&(1u<<4)) && !vertex_diffuse);
     if(rigid && !(parameters.geometry_flags&(1u<<4))) {
         native_material.lighting=&native_lighting;
+        native_material.vertex_diffuse = vertex_diffuse;
     }
     if(rigid) {
 #ifdef HALO_N3DS_RENDERER_TESTS

@@ -129,7 +129,7 @@ The choice applies on the next map load. It lists all nineteen
 stock PC multiplayer maps, the five original modes and zero to fifteen bots.
 It uses the original local game queue and map loader. The selector supplies
 the bot count for that match; `bots.txt` remains the fallback for other launch
-paths. The PC `Create Game → LAN` widget does not currently start a local
+paths. The PC `Create Game Ã¢â€ â€™ LAN` widget does not currently start a local
 match. An isolated emulator input replay selected Blood Gulch CTF with two
 bots from the selector, loaded the PC cache, registered both bots and captured
 an active gameplay frame. This is a local single-console match, not LAN play.
@@ -363,9 +363,8 @@ the .NET SDK, .NET 3.5 reference assemblies and Python 3 on your development PC.
 
 Switch **Debug** to **Release** for a release build. The Windows 7 EXE will be
 under `build/setup-win7/Release/`. Its solution calls the same build script as
-command-line packaging. For a single-file WinUI release, use the
-[packaging command below](#windows-1011-release); the bundle launcher is excluded
-from normal solution builds because it needs a packaged ZIP.
+command-line packaging. For the portable WinUI ZIP, use the
+[packaging command below](#windows-1011-release).
 
 ### Windows 10/11 release
 
@@ -376,8 +375,8 @@ dotnet run --project port/n3ds/setup/Tests
 dotnet publish port/n3ds/setup/App -c Release -r win-x64 -p:Platform=x64 -o build/setup
 ```
 
-`dotnet publish App` produces a folder of files. For the distributable single
-EXE, run the packaging script instead, using a new output directory:
+`dotnet publish App` produces a folder of files. To bundle those files, the game launcher and the runtimes in a ZIP,
+run the packaging script using a new output directory:
 
 ```powershell
 ./port/n3ds/setup/tools/package.ps1 `
@@ -677,11 +676,18 @@ does not generate packs. PC maps currently retain their existing geometry.
 Both model families reuse exact stationary poses and bounded collision BSP
 traversals. The collision cache omits only branches outside an enclosing sphere;
 remaining planes, breakable surfaces and moving objects keep their original
-tests. Map/BSP changes clear these caches. Original models additionally reuse
-eligible distant off-axis base poses on alternate ticks and reduce decorative
-particle simulation/density. Players, scripted clocks and gameplay projectiles
-remain at the original simulation rate. New-model effect and geometry quality
-are unchanged.
+tests. Map/BSP changes clear these caches. Both model families sample the
+authored base pose on every animation tick. Original models reduce decorative
+particle simulation and density. Players, scripted clocks and gameplay
+projectiles keep the original simulation rate.
+
+Foliage can cover the same pixel with several overlapping leaves. Its native
+material evaluates the map's two directional lights and ambient light per
+vertex. It keeps the base texture and alpha cutout, so the leaf silhouettes
+survive. The renderer can also use this cheaper material for small background
+models. First-person weapons use the full material. For the current test build,
+use the November 4 combined-build flags below and omit
+`--experimental-physics-15hz` to run grounded AI movement at its normal rate.
 
 `dotnet run --project port/n3ds/setup/Tests -c Release -- model-tests` checks the
 simplifier's boundaries, winding, seams and cancellation. The host C tests in
@@ -1089,18 +1095,18 @@ The native portal traversal caches a projected portal hull only for the
 current visibility pass. It copies at most 24 used vertices and leaves larger
 portals on the original path. Sampled cluster hashes matched the uncached
 Xbox traversal at several Timberland camera positions. In the seven-bot
-uncaptured Azahar route, outdoor visibility work fell by roughly 2.5–3.5 ms
+uncaptured Azahar route, outdoor visibility work fell by roughly 2.5Ã¢â‚¬â€œ3.5 ms
 per frame, while busy total frame work remained above 33 ms. This is an
 emulator result, not a New 3DS XL frame-rate measurement. Conservative PVS
 and rectangle traversal experiments were rejected: PVS increased object and
 effect work, and the rectangle path omitted clusters found by the original.
 
 An uncaptured seven-bot Timberland trace split the remaining simulation work.
-The game update averaged about 15–20 ms in the outdoor route. Object updates
-accounted for roughly 10–13 ms of the game tick, with moving vehicles,
+The game update averaged about 15Ã¢â‚¬â€œ20 ms in the outdoor route. Object updates
+accounted for roughly 10Ã¢â‚¬â€œ13 ms of the game tick, with moving vehicles,
 projectiles and short corpse-physics spikes the largest type costs; 168 static
 scenery objects together took about 0.3 ms in the sampled ticks. Particle
-simulation added roughly 2–4 ms per frame. These are Azahar host timings and
+simulation added roughly 2Ã¢â‚¬â€œ4 ms per frame. These are Azahar host timings and
 do not establish physical New 3DS frame rate. The r35 build is staged for a
 New 3DS XL frame-pacing log with the 128-pixel+mip texture profile.
 

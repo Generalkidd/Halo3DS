@@ -135,6 +135,7 @@ enum
 	_render_model_no_planar_fog_bit,
 #ifdef HALO_N3DS
     _render_model_native_scenery_bit=4,
+    _render_model_native_unit_bit=5,
 #endif
 };
 
@@ -729,6 +730,7 @@ static void render_object_list(
 						(data->no_planar_fog ? FLAG(_render_model_no_planar_fog_bit) : 0)
 #ifdef HALO_N3DS
                         | (object->object.type==_object_type_scenery ? FLAG(_render_model_native_scenery_bit) : 0)
+                        | (TEST_FLAG(_object_mask_unit, object->object.type) ? FLAG(_render_model_native_unit_bit) : 0)
 #endif
                         );
 

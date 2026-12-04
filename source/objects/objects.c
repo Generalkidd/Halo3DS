@@ -2343,26 +2343,6 @@ if (!valid_real_matrix4x3(matrix)) \
 #ifdef HALO_N3DS
 #include "engine_object_reuse.inl"
 #include "engine_float_phase.h"
-static boolean native_distant_pose(long index,const struct object_datum *object)
-{
- extern int n3ds_network_coop_active(void);
- if(n3ds_network_coop_active())return FALSE;
- extern boolean cinematic_in_progress(void);extern int n3ds_input_platform_original_model(void);
- if(object->object.type!=_object_type_biped || object->object.parent_object_index!=NONE || cinematic_in_progress())return FALSE;
- const struct unit_datum *unit=(const struct unit_datum *)object;
- if(unit->unit.player_index!=NONE || unit->unit.actor_index==NONE || unit->unit.primary_trigger>0 || unit->unit.melee_attack_state || unit->unit.grenade_throw_state ||
-  unit->unit.control_flags&(FLAG(_unit_control_weapon_primary_trigger_bit)|FLAG(_unit_control_weapon_secondary_trigger_bit)|FLAG(_unit_control_throw_grenade_bit)))return FALSE;
- boolean found=FALSE;real radius=n3ds_input_platform_original_model()?12.f:20.f;
- for(short local=local_player_get_next(NONE);local!=NONE;local=local_player_get_next(local)) {
-  struct player_datum *player=player_get(local_player_get_player_index(local));
-  if(player->unit_index==NONE)continue;
-  const struct unit_datum *viewer=unit_get(player->unit_index);found=TRUE;
-  real_vector3d delta;vector_from_points3d(&viewer->object.position,&object->object.position,&delta);
-  real distance=dot_product3d(&delta,&delta),front=dot_product3d(&delta,&viewer->unit.aiming_vector);
-  if(distance<radius*radius || player->aim_assist_unit_index==index || (front>0 && front*front>distance*.25f))return FALSE;
- }
- return found;
-}
 #endif
 void object_compute_node_matrices(
 	long object_index)
@@ -2438,12 +2418,6 @@ void object_compute_node_matrices(
 					frame_index = object->object.animation.state.frame_index;
 				}
 
-#ifdef HALO_N3DS
-                extern void n3ds_animation_sample_distant(const struct model *,const struct animation *,short,real_orientation *);
-                if(!TEST_FLAG(animation->flags,_animation_world_relative_bit) && native_distant_pose(object_index,object))
-                    n3ds_animation_sample_distant(model,animation,frame_index,node_orientations);
-                else
-#endif
 				animation_get_node_orientations(model, animation, frame_index, node_orientations);
 				world_relative = TEST_FLAG(animation->flags, _animation_world_relative_bit);
 			}

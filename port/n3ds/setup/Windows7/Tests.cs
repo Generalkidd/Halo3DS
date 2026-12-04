@@ -29,7 +29,7 @@ static class Tests
                 Check(title.Title=="Halo3DS Setup - Windows 7","readable assembly title");
                 using(var form=(System.Windows.Forms.Form)Activator.CreateInstance(app.GetType("HaloSetup.Windows7.SetupForm"),true))
                 {
-                    Check(form.Text=="Halo3DS Setup - Windows 7","readable window title");
+                    Check(form.Text=="Halo3DS Setup "+app.GetName().Version.ToString(3)+" - Windows 7","readable window title");
                     var labels=new System.Collections.Generic.List<string>();CollectText(form,labels);
                     Check(labels.All(t=>t.All(c=>c<128)),"UI text contains no corrupted punctuation");
                     Check(labels.Contains("Choose XISO...") && labels.Contains("Choose folder...") && labels.Contains("Browse..."),"readable browse buttons in compiled app");

@@ -47,7 +47,7 @@ public sealed class SetupWindow : Window
     }
     public SetupWindow()
     {
-        Title = "Halo 3DS Setup";
+        Title = $"Halo 3DS Setup {typeof(App).Assembly.GetName().Version!.ToString(3)}";
         inputs.AddRange([source, pcSource, destination, build, compatibility]);
         double scale = GetDpiForWindow(WindowNative.GetWindowHandle(this)) / 96.0;
         var area = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id,

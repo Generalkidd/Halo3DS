@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Output,
     [Parameter(Mandatory=$true)][string]$GameBuild,
-    [Parameter(Mandatory=$true)][string]$VCRuntimeDirectory
+    [Parameter(Mandatory=$true)][string]$VCRuntimeDirectory,
+    [switch]$SingleFile
 )
 $ErrorActionPreference = 'Stop'
 $setupRoot = Split-Path $PSScriptRoot -Parent
@@ -29,7 +30,9 @@ Get-HaloSetupSourceFiles $setupRoot | ForEach-Object {
 # Keep the instructions in one place, including inside the extracted release.
 Set-Content -LiteralPath (Join-Path $releasePath 'README.md') -Encoding utf8 -Value '# Halo3DS Setup', '', 'See [the project README](Source/README.md) for setup and update instructions.'
 Compress-Archive -LiteralPath $releasePath -DestinationPath ($releasePath + '.zip') -CompressionLevel Optimal
-Write-Host 'Bundling a single executable...'
+Write-Host "Portable release: $releasePath.zip"
+if (-not $SingleFile) { return }
+Write-Host 'Bundling the optional single executable...'
 $payloadPath = $releasePath + '.payload.zip'
 # The launcher expects application files at the ZIP root, not inside a wrapper folder.
 Add-Type -AssemblyName System.IO.Compression.FileSystem

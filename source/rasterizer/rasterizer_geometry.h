@@ -89,6 +89,10 @@ void rasterizer_geometry_compress_vertices(
 	void *uncompressed,
 	long uncompressed_size);
 
+#ifdef HALO_N3DS
+#define N3DS_GEOMETRY_VERTEX_DIFFUSE (1u << 20)
+#endif
+
 /* ---------- globals */
 
 /* ---------- public code */

@@ -22,7 +22,7 @@ setup instructions follow.
 1. Download the setup tool for **Windows 10/11** or **Windows 7** from the
    [releases page](https://github.com/Generalkidd/Halo3DS/releases). Both include the game executable. The Windows 7 version is
    also compatible with Wine on Linux and Mac OS. 
-2. Open the tool and select your **Xbox ISO/XISO** or **dumped maps folder**.
+2. On Windows 10/11, extract the whole ZIP and open **Halo3DS Setup.exe**. On Windows 7, open the downloaded EXE. Select your **Xbox ISO/XISO** or **dumped maps folder**.
 3. Select your SD card's drive, such as `H:\`, and click **Prepare SD card**.
    Leave the card connected until setup finishes.
 4. Safely eject the card, put it back in your console, and launch **Halo3DS**

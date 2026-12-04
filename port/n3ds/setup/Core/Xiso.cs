@@ -93,11 +93,26 @@ public static class Sources
         var image = new Xiso(source);
         var folders = image.Files.Keys.Where(n => n.Split('/').Last().Equals("ui.map", StringComparison.OrdinalIgnoreCase))
             .Select(n => n[..^6]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        Data.Require(folders.Count == 1, "The XISO must contain one Halo maps folder with ui.map.");
-        string prefix = folders[0];
+        // Bonus demos can carry their own ui.map. Prefer the game's standard layout.
+        string prefix;
+        if (image.Files.ContainsKey("maps/ui.map"))
+            prefix = "maps/";
+        else
+        {
+            var playable = folders.Where(folder => Data.Catalog.Keys.Any(name =>
+                name != "ui" && image.Files.ContainsKey(folder + name + ".map"))).ToList();
+            Data.Require(playable.Count == 1, playable.Count == 0
+                ? "The Xbox image needs a maps folder containing ui.map and at least one Halo game map."
+                : "This image contains multiple Halo games. Select the extracted maps folder for the one you want.");
+            prefix = playable[0];
+        }
         var result = image.Files.Where(p => p.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !p.Key[prefix.Length..].Contains('/'))
             .ToDictionary(p => p.Key[prefix.Length..], p => p.Value, StringComparer.OrdinalIgnoreCase);
-        if (image.Files.TryGetValue("default.xbe", out var xbe)) result["default.xbe"] = xbe;
+        // In a wrapped disc dump the executable sits beside the maps directory.
+        int parent = prefix.TrimEnd('/').LastIndexOf('/');
+        string adjacent = prefix.Substring(0, parent + 1) + "default.xbe";
+        if (image.Files.TryGetValue(adjacent, out var xbe) || image.Files.TryGetValue("default.xbe", out xbe))
+            result["default.xbe"] = xbe;
         return result;
     }
 }

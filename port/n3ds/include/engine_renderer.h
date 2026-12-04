@@ -49,7 +49,7 @@ struct native_model_lighting {
 struct native_model_material { void *multipurpose; unsigned int emission,tint; int alpha_test;
     const struct native_model_lighting *lighting; float translucency;
     void *reflection,*base; float reflection_delta[4],reflection_parallel[4];
-    void *detail; float detail_scale[2]; int detail_function,detail_mask,detail_after; };
+    void *detail; float detail_scale[2]; int detail_function,detail_mask,detail_after,vertex_diffuse; };
 /* Water input has posed world position, animated normal in color, and base UV.
  * Resource ownership remains with the bounded map texture cache. */
 struct native_water_wave_vertex {struct native_render_vertex vertex;float wave[4];};

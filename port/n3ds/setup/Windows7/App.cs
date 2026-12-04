@@ -52,7 +52,7 @@ namespace HaloSetup.Windows7
 
         public SetupForm()
         {
-            Text = "Halo3DS Setup - Windows 7";
+            Text = "Halo3DS Setup " + GetType().Assembly.GetName().Version.ToString(3) + " - Windows 7";
             Font = new Font("Segoe UI", 9F);
             // CLR 2 WinForms does not consistently scale the outer window when
             // started on a modern high-DPI desktop. Size it in device pixels;
@@ -162,7 +162,7 @@ namespace HaloSetup.Windows7
                 Data.Require(updateOnly.Checked || source.Text.Trim().Length>0 || pcSource.Text.Trim().Length>0,"Choose your Xbox XISO or dumped maps folder first.");
                 Directory.CreateDirectory(logDirectory);
                 logPath=Path.Combine(logDirectory,"windows7-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")+".txt");
-                log=new StreamWriter(logPath);log.AutoFlush=true;log.WriteLine("Halo3DS Setup Windows 7 1.20.1 | OS: "+Environment.OSVersion+" | CLR: "+Environment.Version);
+                log=new StreamWriter(logPath);log.AutoFlush=true;log.WriteLine("Halo3DS Setup Windows 7 1.20.2 | OS: "+Environment.OSVersion+" | CLR: "+Environment.Version);
                 cancellation=new CancellationTokenSource(); progress.Value=0; SetBusy(true);
                 worker.RunWorkerAsync(new SetupOptions(source.Text.Trim(),target,build.Text.Trim(),extra.Text.Trim(),updateOnly.Checked || source.Text.Trim().Length==0,pcSource.Text.Trim()));
             }

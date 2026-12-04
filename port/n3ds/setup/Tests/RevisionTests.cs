@@ -36,6 +36,32 @@ static class RevisionTests
         File.Delete(target);bool rejected=false;
         try {Installer.PrepareMap(SourceEntry.FromFile(source),target,"ui",row,default(Token),delegate(double p){});} catch(SetupException){rejected=true;}
         if(!rejected)throw new Exception("Oversized expansion accepted");
+        // A wrapped retail game and a bonus demo can both contain ui.map.
+        byte[] image = new byte[40 * 2048];
+        byte[] magic = Encoding.ASCII.GetBytes("MICROSOFT*XBOX*MEDIA");
+        magic.CopyTo(image, 0x10000); magic.CopyTo(image, 0x107ec);
+        BitConverter.GetBytes(33u).CopyTo(image, 0x10014);
+        BitConverter.GetBytes(2048u).CopyTo(image, 0x10018);
+        string[] names = { "game", "demo", "maps", "default.xbe", "ui.map", "ui.map", "bloodgulch.map" };
+        int[] offsets = { 33*2048, 33*2048+32, 34*2048, 34*2048+32, 35*2048, 36*2048, 36*2048+32 };
+        int[] sectors = { 34, 35, 36, 37, 38, 39, 39 };
+        for (int i = 0; i < names.Length; i++)
+        {
+            int start = offsets[i];
+            bool directory = i < 3;
+            if (i == 0 || i == 2 || i == 5) image[start+2] = 8;
+            BitConverter.GetBytes(sectors[i]).CopyTo(image, start+4);
+            BitConverter.GetBytes(directory ? 2048 : 1).CopyTo(image, start+8);
+            image[start+12] = (byte)(directory ? 16 : 0);
+            image[start+13] = (byte)names[i].Length;
+            Encoding.ASCII.GetBytes(names[i]).CopyTo(image, start+14);
+        }
+        string iso = Path.Combine(root, "wrapped.iso");
+        File.WriteAllBytes(iso, image);
+        var entries = Sources.Discover(iso);
+        if (entries["ui.map"].Offset != 39*2048 || entries["default.xbe"].Offset != 37*2048)
+            throw new Exception("Selected the wrong game or executable in a repacked image");
+        Console.WriteLine("PASS repacked Xbox image with bonus demo and adjacent executable");
         Console.WriteLine("PASS other revision expanded/compressed maps, warning and expansion bounds");
     }
 }

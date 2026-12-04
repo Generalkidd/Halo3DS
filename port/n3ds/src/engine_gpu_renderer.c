@@ -22,6 +22,7 @@
 #include "engine_skin_lit_shader.h"
 #include "engine_rigid_reflect_shader.h"
 #include "engine_skin_reflect_shader.h"
+#include "engine_model_diffuse_shader.h"
 #include "engine_water_shader.h"
 #include "engine_glass_shader.h"
 #include "engine_chicago.h"
@@ -245,7 +246,10 @@ static void environment_recipes_initialize(void)
         C3D_TexEnvSrc(e,C3D_RGB,GPU_PREVIOUS,GPU_TEXTURE0,GPU_PRIMARY_COLOR);C3D_TexEnvFunc(e,C3D_RGB,GPU_MODULATE);
 
 }
-static struct {DVLB_s *binary; shaderProgram_s program; int ready,projection,bone,options,camera,delta,parallel;} lit_programs[4];
+static struct {DVLB_s *binary; shaderProgram_s program; int ready,projection,bone,options,camera,delta,parallel;} lit_programs[5];
+enum { MODEL_VERTEX_DIFFUSE_PROGRAM = 4, MODEL_VERTEX_DIFFUSE_BIT = 1 << 8 };
+static int vertex_diffuse_lights;
+static struct native_model_lighting vertex_diffuse_cached;
 static struct {DVLB_s *binary; shaderProgram_s program; int ready,projection,camera,fallback,delta,parallel,wave_phase,wave_switch;} water_program;
 static struct {DVLB_s *binary; shaderProgram_s program; int ready,projection,camera,fallback,delta,parallel,options,pose;} glass_program;
 static C3D_LightEnv model_light_env;
@@ -778,7 +782,7 @@ void n3ds_gpu_renderer_dispose(void)
     if (bottom_target) C3D_RenderTargetDelete(bottom_target);bottom_target=NULL;bottom_selected=0;
     native_light_env_bind(NULL);model_light_ready=model_light_valid=0;flashlight_ready=0;flashlight_power=0;
     n3ds_gpu_program_park();
-    for(int i=0;i<4;++i) {
+    for(int i=0;i<5;++i) {
         if(lit_programs[i].ready) shaderProgramFree(&lit_programs[i].program);
         if(lit_programs[i].binary) DVLB_Free(lit_programs[i].binary);
     }
@@ -847,9 +851,9 @@ int n3ds_gpu_renderer_initialize(void)
         depth_programs[i].bone=shaderInstanceGetUniformLocation(depth_programs[i].program.vertexShader,"bone");
         if(depth_programs[i].projection<0 || depth_programs[i].bone<0) {n3ds_gpu_renderer_dispose();return 0;}
     }
-    const unsigned char *lit_data[]={engine_rigid_lit_shader,engine_skin_lit_shader,engine_rigid_reflect_shader,engine_skin_reflect_shader};
-    const unsigned int lit_bytes[]={sizeof(engine_rigid_lit_shader),sizeof(engine_skin_lit_shader),sizeof(engine_rigid_reflect_shader),sizeof(engine_skin_reflect_shader)};
-    for(int i=0;i<4;++i) {
+    const unsigned char *lit_data[]={engine_rigid_lit_shader,engine_skin_lit_shader,engine_rigid_reflect_shader,engine_skin_reflect_shader,engine_model_diffuse_shader};
+    const unsigned int lit_bytes[]={sizeof(engine_rigid_lit_shader),sizeof(engine_skin_lit_shader),sizeof(engine_rigid_reflect_shader),sizeof(engine_skin_reflect_shader),sizeof(engine_model_diffuse_shader)};
+    for(int i=0;i<5;++i) {
         lit_programs[i].binary=DVLB_ParseFile((u32 *)lit_data[i],lit_bytes[i]);
         if(!lit_programs[i].binary) {n3ds_gpu_renderer_dispose();return 0;}
         shaderProgramInit(&lit_programs[i].program);lit_programs[i].ready=1;
@@ -861,8 +865,10 @@ int n3ds_gpu_renderer_initialize(void)
         lit_programs[i].camera=shaderInstanceGetUniformLocation(v,"camera");
         lit_programs[i].delta=shaderInstanceGetUniformLocation(v,"reflection_delta");
         lit_programs[i].parallel=shaderInstanceGetUniformLocation(v,"reflection_parallel");
-        if(i>=2 && (lit_programs[i].delta<0 || lit_programs[i].parallel<0)) {n3ds_gpu_renderer_dispose();return 0;}
-        if(lit_programs[i].projection<0 || lit_programs[i].bone<0 || lit_programs[i].options<0 || lit_programs[i].camera<0) {n3ds_gpu_renderer_dispose();return 0;}
+        if(i==MODEL_VERTEX_DIFFUSE_PROGRAM) vertex_diffuse_lights=shaderInstanceGetUniformLocation(v,"lights");
+        if(i==MODEL_VERTEX_DIFFUSE_PROGRAM && vertex_diffuse_lights<0) {n3ds_gpu_renderer_dispose();return 0;}
+        if(i>=2 && i<4 && (lit_programs[i].delta<0 || lit_programs[i].parallel<0)) {n3ds_gpu_renderer_dispose();return 0;}
+        if(lit_programs[i].projection<0 || lit_programs[i].bone<0 || lit_programs[i].options<0 || (i<4 && lit_programs[i].camera<0)) {n3ds_gpu_renderer_dispose();return 0;}
     }
     water_program.binary=DVLB_ParseFile((u32 *)engine_water_shader,sizeof(engine_water_shader));
     if(!water_program.binary) {n3ds_gpu_renderer_dispose();return 0;}
@@ -1207,7 +1213,9 @@ static int model_transform_draw(const void *vertices,const unsigned short *indic
 {
     if(!frame_active || !rigid_ready || !skin_ready || !nodes || nodes>NATIVE_GPU_MODEL_BONES) return 0;
     const struct native_model_material *m=material?material:&model_plain_material;
-    int lit=!sky && m->lighting && model_light_ready;
+    int vertex_lit = !sky && m->lighting && m->vertex_diffuse &&
+        nodes <= 28 && !flashlight_power && !m->reflection && !m->detail;
+    int lit=!vertex_lit && !sky && m->lighting && model_light_ready;
     int reflective=lit && m->reflection && m->multipurpose;
     int detailed=lit && !reflective && m->detail;
     if(detailed && (m->detail_function<0 || m->detail_function>1 || m->detail_mask<0 || m->detail_mask>8 ||
@@ -1215,20 +1223,20 @@ static int model_transform_draw(const void *vertices,const unsigned short *indic
     /* Reuse the lit skin program for rigid equipment on New models.
      * A fixed weight attribute selects bone zero with weight one. */
     extern int n3ds_input_platform_original_model(void);
-    int shader_skinned=skinned || (lit && !model_reference_program && !n3ds_input_platform_original_model());
-    int pi=shader_skinned+2;
-    int key=!!sky | (!!decal<<1) | (!!two_sided<<2) | (!!shader_skinned<<3) | (lit<<4) | (reflective<<5) | (detailed<<6) | (skinned<<7);
-    int projection_location=lit?lit_programs[pi].projection:(skinned?skin_projection:rigid_projection);
-    int bone_location=lit?lit_programs[pi].bone:(skinned?skin_bone:rigid_bone);
-    int options_location=lit?lit_programs[pi].options:(skinned?skin_options:rigid_options);
+    int shader_skinned=vertex_lit || skinned || (lit && !model_reference_program && !n3ds_input_platform_original_model());
+    int pi=vertex_lit?MODEL_VERTEX_DIFFUSE_PROGRAM:shader_skinned+2;
+    int key=!!sky | (!!decal<<1) | (!!two_sided<<2) | (!!shader_skinned<<3) | (lit<<4) | (reflective<<5) | (detailed<<6) | (skinned<<7) | (vertex_lit ? MODEL_VERTEX_DIFFUSE_BIT : 0);
+    int projection_location=(lit || vertex_lit)?lit_programs[pi].projection:(skinned?skin_projection:rigid_projection);
+    int bone_location=(lit || vertex_lit)?lit_programs[pi].bone:(skinned?skin_bone:rigid_bone);
+    int options_location=(lit || vertex_lit)?lit_programs[pi].options:(skinned?skin_options:rigid_options);
     ++model_material_draws;if(m->multipurpose) ++model_mask_draws;
     if(sky || two_sided) ++model_unculled_draws;else ++model_single_sided_draws;
     int retained=model_batch_active && model_state_valid;
     /* Reflection changes TEV/options, not depth, attributes, projection or
      * the shared lit program. Retain that pipeline across material parts. */
-    int reuse=retained && !((model_state_key^key)&31);
-    int same_program=retained && !((model_state_key^key)&24);
-    float options[4]={uv[0],uv[1],sky?1.f:0.f,reflective?1.f:0.f};
+    int reuse=retained && !((model_state_key^key)&(31 | MODEL_VERTEX_DIFFUSE_BIT));
+    int same_program=retained && !((model_state_key^key)&(24 | MODEL_VERTEX_DIFFUSE_BIT));
+    float options[4]={uv[0],uv[1],sky?1.f:0.f,vertex_lit?m->translucency:(reflective?1.f:0.f)};
     if(!reuse) {
       /* A model-program change need not erase texture combiners/samplers.
        * Reinstall only pipeline state; explicit batch flushes still restore
@@ -1243,7 +1251,7 @@ static int model_transform_draw(const void *vertices,const unsigned short *indic
         n3ds_gpu_framebuffer_blend(NATIVE_BLEND_ALPHA);
       } else {C3D_CullFace(sky || two_sided?GPU_CULL_NONE:GPU_CULL_FRONT_CCW);C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,GPU_ONE,GPU_ZERO);}
       n3ds_gpu_model_stencil_apply();
-      if(!same_program) C3D_BindProgram(lit?&lit_programs[pi].program:(skinned?&skin_program:&rigid_program));
+      if(!same_program) C3D_BindProgram((lit || vertex_lit)?&lit_programs[pi].program:(skinned?&skin_program:&rigid_program));
       C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,projection_location,&projection);
       if(lit) C3D_FVUnifSet(GPU_VERTEX_SHADER,lit_programs[pi].camera,0,0,0,0);
     } else ++model_state_reuses;
@@ -1265,7 +1273,20 @@ static int model_transform_draw(const void *vertices,const unsigned short *indic
         if(m->emission!=model_cached_material.emission) C3D_TexEnvColor(C3D_GetTexEnv(0),m->emission);
         if(m->tint!=model_cached_material.tint) C3D_TexEnvColor(C3D_GetTexEnv(1),m->tint|0xff000000u);
     }
-    if(lit) {
+    if(vertex_lit) {
+        if(!n3ds_gpu_texture_bind(0,m->base) ||
+           (m->multipurpose && !n3ds_gpu_texture_bind(1,m->multipurpose))) return 0;
+        if(!same_program || memcmp(&vertex_diffuse_cached,m->lighting,sizeof(vertex_diffuse_cached))) {
+            const struct native_model_lighting *l=m->lighting;
+            C3D_FVUnifSet(GPU_VERTEX_SHADER,vertex_diffuse_lights,l->ambient[0],l->ambient[1],l->ambient[2],0);
+            for(unsigned int i=0;i<2;++i) {
+                const float *d=l->distant[i].direction,*c=l->distant[i].color;
+                C3D_FVUnifSet(GPU_VERTEX_SHADER,vertex_diffuse_lights+1+2*i,d[0],d[1],d[2],0);
+                C3D_FVUnifSet(GPU_VERTEX_SHADER,vertex_diffuse_lights+2+2*i,c[0],c[1],c[2],0);
+            }
+            vertex_diffuse_cached=*l;
+        }
+    } else if(lit) {
         if(!n3ds_gpu_texture_bind(1,m->base) || (m->multipurpose && !n3ds_gpu_texture_bind(2,m->multipurpose))) return 0;
     } else if(m->multipurpose && !n3ds_gpu_texture_bind(1,m->multipurpose)) return 0;
     if(reflective) {

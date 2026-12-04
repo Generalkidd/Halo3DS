@@ -10,7 +10,8 @@ struct native_stationary_pose {
     real scale;
     int mirrored, valid;
 };
-static struct native_stationary_pose native_stationary_poses[128];
+enum { NATIVE_STATIONARY_POSE_SLOTS = 512 };
+static struct native_stationary_pose native_stationary_poses[NATIVE_STATIONARY_POSE_SLOTS];
 static unsigned int native_stationary_hits, native_stationary_misses;
 
 /* Kevin Boggs: native_stationary_pose_reuse */
@@ -18,13 +19,18 @@ static boolean native_stationary_pose_reuse(long index, const struct object_datu
     const struct object_definition *definition, const void *nodes)
 {
     extern unsigned int n3ds_engine_cache_generation(void);
-    struct native_stationary_pose *cache = native_stationary_poses + ((unsigned int)index & 127u);
+    struct native_stationary_pose *cache = native_stationary_poses + ((unsigned int)index & (NATIVE_STATIONARY_POSE_SLOTS - 1));
     if (object->object.parent_object_index != NONE ||
         definition->object.animation_graph.index != NONE ||
+        object->object.animation.animation_graph_index != NONE ||
         object->object.animation.interpolation_frame_count ||
-        (object->object.type != _object_type_scenery &&
+        (object->object.type != _object_type_scenery && object->object.type != _object_type_sound_scenery &&
          !(TEST_FLAG(_object_mask_item, object->object.type) && TEST_FLAG(object->object.flags, _object_at_rest_bit))))
-    { cache->valid = 0; return FALSE; }
+    {
+        /* An animated actor can share this slot with unrelated stationary scenery. */
+        if (cache->object_index == index) cache->valid = 0;
+        return FALSE;
+    }
     unsigned int generation = n3ds_engine_cache_generation();
     int mirrored = TEST_FLAG(object->object.flags, _object_mirrored_bit);
     if (cache->valid && cache->generation == generation && cache->object_index == index &&

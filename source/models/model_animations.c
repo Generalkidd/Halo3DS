@@ -909,11 +909,11 @@ extern int n3ds_animation_map_owned(const void *,unsigned int);
 extern int n3ds_input_platform_original_model(void);
 struct native_animation_sample {const struct animation *animation;short frame,nodes;unsigned int generation,stamp;boolean compression;real_orientation pose[64];};
 static struct native_animation_sample *native_samples;
-static unsigned int native_sample_clock,native_sample_hits,native_sample_misses,native_distant_samples;
+static unsigned int native_sample_clock,native_sample_hits,native_sample_misses;
 void n3ds_animation_profile(void)
 {
 #ifdef HALO_N3DS_CROWD_PROFILE
- extern void n3ds_log(const char *);char text[160];snprintf(text,sizeof(text),"ANIMATION CACHE: hits=%u misses=%u distant=%u",native_sample_hits,native_sample_misses,native_distant_samples);n3ds_log(text);
+ extern void n3ds_log(const char *);char text[160];snprintf(text,sizeof(text),"ANIMATION CACHE: hits=%u misses=%u",native_sample_hits,native_sample_misses);n3ds_log(text);
 #endif
 }
 void n3ds_animation_cache_reset(void)
@@ -957,31 +957,6 @@ void animation_get_node_orientations(struct model const *model,struct animation 
 #endif
  animation_get_node_orientations_uncached(model,animation,frame_index,node_orientations);
 }
-#ifdef HALO_N3DS
-void n3ds_animation_sample_distant(const struct model *model,const struct animation *animation,short frame,real_orientation *out)
-{
- ++native_distant_samples;
- /* Approximate only the base pose of distant off-axis actors. Overlay aiming,
-  * animation events, world transforms and movement still run every tick. */
- if(!(frame&1) || frame+1>=animation->frame_count || animation->node_count!=model->nodes.count){animation_get_node_orientations(model,animation,frame,out);return;}
- const real_orientation *a=native_animation_sample(model,animation,frame-1);
- if(!a){animation_get_node_orientations(model,animation,frame,out);return;}
- memcpy(out,a,animation->node_count*sizeof(*out));
- /* Original models hold the preceding base pose for distant, off-axis actors.
-  * The caller excludes players, cinematics, firing and co-op. Root transforms,
-  * animation events and aiming overlays continue at the original tick rate. */
- if(n3ds_input_platform_original_model())return;
- const real_orientation *b=native_animation_sample(model,animation,frame+1);
- if(!b){animation_get_node_orientations(model,animation,frame,out);return;}
- for(short i=0;i<animation->node_count;++i){
-  out[i].scale=(out[i].scale+b[i].scale)*.5f;
-  out[i].translation.x=(out[i].translation.x+b[i].translation.x)*.5f;
-  out[i].translation.y=(out[i].translation.y+b[i].translation.y)*.5f;
-  out[i].translation.z=(out[i].translation.z+b[i].translation.z)*.5f;
-  quaternions_interpolate_and_normalize(&out[i].rotation,&b[i].rotation,.5f,&out[i].rotation);
- }
-}
-#endif
 
 void replacement_animation_apply(
 	struct animation const *animation,
