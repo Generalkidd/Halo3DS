@@ -58,14 +58,24 @@ static void generic_view(const struct model_vertex_uncompressed *v,
 {
     real_vector3d normal={0};float n2=0,dot=0,facing=0,depth=0,plane=0;
     const struct render_fog *fog=&frame_view->fog;
-    for(int k=0;k<2;++k) if(v->node_weights[k]) {
-        real_vector3d n;matrix4x3_transform_vector(skin->node_matrices+v->nodes[k],&v->normal,&n);
-        for(int c=0;c<3;++c) normal.n[c]+=n.n[c]*v->node_weights[k];
+    if(v->node_weights[1]==0.f && v->node_weights[0]==1.f) {
+        const real_matrix4x3 *m=skin->node_matrices+v->nodes[0];
+        float s=m->scale,nx=v->normal.i,ny=v->normal.j,nz=v->normal.k;
+        if(s!=1.f) {nx*=s;ny*=s;nz*=s;}
+        normal.i=m->up.i*nz+m->left.i*ny+m->forward.i*nx;
+        normal.j=m->up.j*nz+m->left.j*ny+m->forward.j*nx;
+        normal.k=m->up.k*nz+m->left.k*ny+m->forward.k*nx;
+    } else {
+        for(int k=0;k<2;++k) if(v->node_weights[k]) {
+            real_vector3d n;matrix4x3_transform_vector(skin->node_matrices+v->nodes[k],&v->normal,&n);
+            for(int c=0;c<3;++c) normal.n[c]+=n.n[c]*v->node_weights[k];
+        }
     }
-    for(int c=0;c<3;++c) n2+=normal.n[c]*normal.n[c];
+    n2=normal.i*normal.i+normal.j*normal.j+normal.k*normal.k;
     assert(n2>1e-12f);
+    float inv_n=1.f/sqrtf(n2);
     for(int c=0;c<3;++c) {
-        normal.n[c]/=sqrtf(n2);
+        normal.n[c]*=inv_n;
         reflected[c]=frame_view->camera_position.n[c]-position[c];
         dot+=normal.n[c]*reflected[c];
         facing-=normal.n[c]*frame_view->camera_forward.n[c];
@@ -132,6 +142,84 @@ int n3ds_model_view_tests(void)
     n3ds_log("RESULT: PASS independent model views: generic lighting, reflection, hologram fog and projection");
     return 1;
 }
+extern int n3ds_parallel_range(int (*)(void *,unsigned int,unsigned int),void *,unsigned int,unsigned int,int);
+struct generic_vertex_job {
+    const struct generic_shader *g;
+    const struct rasterizer_model_begin_parameters *parameters;
+    const struct native_model_view *frame_view;
+    const struct native_generic_material *bake;
+    const struct model_vertex_uncompressed *cached;
+    const struct native_render_vertex *posed;
+    const byte *cube;
+    struct native_chicago_vertex *vertices;
+    float relative_origin[3];
+    int native_sky,native_lerp,shield;
+    unsigned int outputs;
+};
+/* Kevin Boggs: generic_vertex_range */
+static int generic_vertex_range(void *context,unsigned int begin,unsigned int end)
+{
+    struct generic_vertex_job *job=context;
+    const struct generic_shader *g=job->g;
+    const struct rasterizer_model_begin_parameters *parameters=job->parameters;
+    const struct native_model_view *frame_view=job->frame_view;
+    const struct native_generic_material *bake=job->bake;
+    const struct model_vertex_uncompressed *cached=job->cached;
+    const struct native_render_vertex *posed=job->posed;
+    const byte *cube=job->cube;
+    struct native_chicago_vertex *vertices=job->vertices;
+    const float *relative_origin=job->relative_origin;
+    int native_sky=job->native_sky,native_lerp=job->native_lerp,shield=job->shield;
+    unsigned int outputs=job->outputs;
+    for(unsigned int i=begin;i<end;++i) {
+        const struct native_render_vertex *skinned=posed+i;
+        const struct model_vertex_uncompressed *vertex=cached+i;
+        for(int c=0;c<3;++c) vertices[i].position[c]=skinned->position[c]-relative_origin[c];
+        memset(vertices[i].uv,0,sizeof(vertices[i].uv));
+        vertices[i].uv[0][0]=skinned->uv[0];vertices[i].uv[0][1]=skinned->uv[1];
+        vertices[i].uv[2][0]=g->fade_mode?angular_fade(vertex,&parameters->skinning,skinned->position,g->fade_mode,frame_view):1;
+        float inputs[2][4],reflected[3],samples[4][4]={{0}};
+        generic_view(vertex,&parameters->skinning,skinned->position,inputs,reflected,native_sky,frame_view);
+        memcpy(inputs[0],skinned->color,3*sizeof(float));
+        if(native_sky) inputs[0][0]=inputs[0][1]=inputs[0][2]=1;
+        if(native_lerp) {
+            memcpy(vertices[i].color,inputs[0],sizeof(vertices[i].color));
+            vertices[i].color[3]*=vertices[i].uv[2][0];
+            for(int m=0;m<2;++m) for(int axis=0;axis<2;++axis) {
+                const float *row=bake->transform[m][axis];
+                vertices[i].uv[m][axis]=row[0]*skinned->uv[0]+row[1]*skinned->uv[1]+row[3];
+            }
+            continue;
+        }
+        for(int m=0;m<bake->maps;++m) {
+            if(!m && cube) n3ds_cube_sample(cube,reflected,samples[m]);
+            else if(!m && (g->flags&8)) {
+                real_point3d world,point;memcpy(world.n,skinned->position,sizeof(world));
+                matrix4x3_transform_point(&frame_view->world_to_view,&world,&point);
+                const real (*p)[4]=frame_view->projection;
+                float q=point.x*p[0][3]+point.y*p[1][3]+point.z*p[2][3]+p[3][3];
+                if(fabsf(q)<1e-6f) q=q<0?-1e-6f:1e-6f;
+                float u=(point.x*p[0][0]+point.y*p[1][0]+point.z*p[2][0]+p[3][0])/q;
+                float v=(point.x*p[0][1]+point.y*p[1][1]+point.z*p[2][1]+p[3][1])/q;
+                n3ds_gpu_generic_sample(bake,m,u,v,samples[m]);
+            }
+            else n3ds_gpu_generic_sample(bake,m,skinned->uv[0],skinned->uv[1],samples[m]);
+        }
+        if(shield) n3ds_generic_shield_evaluate(bake,samples,vertices[i].color);
+        else n3ds_generic_evaluate_inputs(bake,samples,inputs,vertices[i].color);
+        float visibility=inputs[0][3]*vertices[i].uv[2][0];
+        for(int c=0;c<4;++c) {
+            if(g->blend==0) {if(c==3) vertices[i].color[c]*=visibility;}
+            else if(g->blend==7) vertices[i].color[c]*=visibility;
+            else if(c<3) {
+                float neutral=g->blend==1 || g->blend==5?1:g->blend==2?.5f:0;
+                vertices[i].color[c]=vertices[i].color[c]*visibility+neutral*(1-visibility);
+            }
+        }
+        if(outputs==7) vertices[i].color[3]=1;
+    }
+    return 1;
+}
 void n3ds_generic_model_draw(const struct shader *shader,short permutation,
     const struct rasterizer_model_begin_parameters *parameters,const void *data,
     unsigned int count,short type,const unsigned short *indices,unsigned int index_count,const struct native_model_view *frame_view)
@@ -155,9 +243,11 @@ void n3ds_generic_model_draw(const struct shader *shader,short permutation,
     assert(g->type>=0 && g->type<=1 && !(g->flags&(1<<7)));
     assert(g->type==0 || !(g->flags&((1<<3)|(1<<6))));
     assert(g->layers.count>=0 && g->layers.count<=4);
+    extern int n3ds_input_platform_original_model(void);
+    int og_original=n3ds_input_platform_original_model();
     static unsigned int layer_depth;
     assert(layer_depth<8);++layer_depth;
-    for(long i=0;i<g->layers.count;++i) {
+    for(long i=0;!og_original && i<g->layers.count;++i) {
         const struct tag_reference *ref=TAG_BLOCK_GET_ELEMENT(&g->layers,i,struct tag_reference);
         assert(n3ds_cache_resolve(view,ref,sizeof(*ref))==ref);
         const struct shader *layer=shader_definition_get(ref->index);
@@ -201,9 +291,10 @@ void n3ds_generic_model_draw(const struct shader *shader,short permutation,
             real_vector3d relative;vector_from_points3d(&frame_view->camera_position,&parameters->centroid,&relative);
             float distance=dot_product3d(&relative,&frame_view->camera_forward);u*=distance;v*=distance;
         }
+        float og_anim_time=og_original?floorf(frame_view->game_time*7.5f)*(1.f/7.5f):frame_view->game_time;
         shader_texture_animation_evaluate(&m->animation,&parameters->animation,
             u,v,m->x,m->y,m->rotation,
-            frame_view->game_time,&transform[0],&transform[1]);
+            og_anim_time,&transform[0],&transform[1]);
         memcpy(bake.transform[i],transform,sizeof(transform));
     }
     for(int i=0;i<bake.stages;++i) {
@@ -211,8 +302,9 @@ void n3ds_generic_model_draw(const struct shader *shader,short permutation,
         struct native_generic_stage *out=&bake.stage[i];
         assert(n3ds_cache_resolve(view,s,sizeof(*s))==s && s->period!=0);
         out->flags=s->flags;
+        float og_stage_time=og_original?floorf(frame_view->game_time*7.5f)*(1.f/7.5f):frame_view->game_time;
         float f=(s->flags&4) && parameters->animation.values?parameters->animation.values[0]:
-            periodic_function_evaluate(s->wave,frame_view->game_time/s->period);
+            periodic_function_evaluate(s->wave,og_stage_time/s->period);
         for(int c=0;c<4;++c) {
             int argb=c==3?0:c+1;
             float value=s->lower.n[argb]+f*(s->upper.n[argb]-s->lower.n[argb]);
@@ -259,7 +351,7 @@ void n3ds_generic_model_draw(const struct shader *shader,short permutation,
      * but evaluate the expensive four-map combiner once per 8x8 UV cell each
      * draw. All animation uniforms and the camera are resampled every frame.
      * Cube materials and ordinary gameplay retain full per-vertex evaluation. */
-    int coarse=per_vertex && !cube && (g->flags&8) && cached && count>=128 && frame_view->cinematic;
+    int coarse=per_vertex && cached && (og_original ? (!native_lerp && count>=16) : (!cube && (g->flags&8) && count>=128 && frame_view->cinematic));
     float shade_bounds[4]={1e30f,1e30f,-1e30f,-1e30f},shade_colors[64][4];byte shade_valid[64]={0};
     unsigned int shade_evaluations=0;
     if(coarse) {
@@ -268,7 +360,11 @@ void n3ds_generic_model_draw(const struct shader *shader,short permutation,
         }
         for(int axis=0;axis<2;++axis) shade_bounds[axis+2]=8.f/MAX(shade_bounds[axis+2]-shade_bounds[axis],.0001f);
     }
-    for(unsigned int i=0;i<count;++i) {
+    if(per_vertex && !coarse && cached && posed && count>=32) {
+        struct generic_vertex_job job={g,parameters,frame_view,&bake,cached,posed,cube,vertices,
+            {relative_origin[0],relative_origin[1],relative_origin[2]},native.sky,native_lerp,shield,outputs};
+        n3ds_parallel_range(generic_vertex_range,&job,count,32,2);
+    } else for(unsigned int i=0;i<count;++i) {
         struct model_vertex_uncompressed decoded;struct native_render_vertex temporary;
         const struct native_render_vertex *skinned=posed?posed+i:&temporary;
         const struct model_vertex_uncompressed *vertex=cached?cached+i:&decoded;

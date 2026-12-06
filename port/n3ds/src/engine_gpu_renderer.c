@@ -106,13 +106,14 @@ int n3ds_gpu_bottom_owned(void) { return bottom_target!=NULL; }
 void n3ds_gpu_hud_screen(int bottom)
 {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_VIEW);
+    n3ds_gpu_text_invalidate_state();
     bottom_selected=!!bottom;
     world_target_bind();
     C3D_SetScissor(diagnostic_mode==1 && !bottom_selected?GPU_SCISSOR_NORMAL:GPU_SCISSOR_DISABLE,0,0,120,200);
 }
 void n3ds_gpu_hud_screen_restore(void)
 {
-    N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_VIEW); world_target_bind(); }
+    N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_VIEW); n3ds_gpu_text_invalidate_state(); world_target_bind(); }
 static DVLB_s *shader;
 static shaderProgram_s program;
 static int program_ready, matrix_location, frame_active;
@@ -956,6 +957,11 @@ int n3ds_gpu_renderer_initialize(void)
     n3ds_log("STARTUP: GPU renderer ready");debug_dump_memory();
     return 1;
 }
+/* Kevin Boggs: n3ds_gpu_frame_counter */
+unsigned int n3ds_gpu_frame_counter(void)
+{
+    return (unsigned int)model_frame_serial;
+}
 int n3ds_gpu_frame_begin(void)
 {
     frame_wait_ticks=0;
@@ -1007,6 +1013,7 @@ int n3ds_gpu_frame_begin(void)
     ++model_frame_serial;
     for(unsigned int i=0;i<MODEL_BLOCKS;++i) model_blocks[i].used=0;
     model_resident_headroom(0);
+    n3ds_gpu_textures_flush_vram_uploads();
     C3D_RenderTargetClear(bottom_target,C3D_CLEAR_ALL,0x050c16ff,0);
     C3D_FrameDrawOn(bottom_target);
     n3ds_gpu_text_frame_begin();
@@ -1107,6 +1114,7 @@ int n3ds_gpu_model_storage_tests(void)
 static void window_state_begin(const struct native_render_camera *camera,int update_camera)
 {
     n3ds_gpu_effect_state_invalidate();
+    n3ds_gpu_text_invalidate_state();
     native_light_env_bind(NULL);
     model_state_valid=0;
     environment_state_valid=0;bump_state_valid=0;environment_program_valid=0;plasma_state_valid=0;
@@ -1161,6 +1169,7 @@ void n3ds_gpu_window_begin(const struct native_render_camera *camera)
 void n3ds_gpu_world_state_restore(void)
 {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_STATE);
+    n3ds_gpu_text_invalidate_state();
     struct native_render_camera restore=current_camera;
     if(!frame_active) svcBreak(USERBREAK_PANIC);
     restore.suppress_clear=1;
@@ -1317,13 +1326,18 @@ static int model_transform_draw(const void *vertices,const unsigned short *indic
     if(retained_nodes && memcmp(model_cached_rows,rows,retained_nodes*12*sizeof(float)))retained_nodes=0;
 
     if(retained_nodes<nodes) {
-
-        for(unsigned int i=retained_nodes*3;i<nodes*3;++i) C3D_FVUnifSet(GPU_VERTEX_SHADER,bone_location+i,rows[i*4],rows[i*4+1],rows[i*4+2],rows[i*4+3]-(sky?0:current_camera.position[i%3]));
-
+        float ox=sky?0.f:current_camera.position[0];
+        float oy=sky?0.f:current_camera.position[1];
+        float oz=sky?0.f:current_camera.position[2];
+        C3D_FVec *dst=C3D_FVUnifWritePtr(GPU_VERTEX_SHADER,bone_location+retained_nodes*3,(nodes-retained_nodes)*3);
+        const float *r=rows+retained_nodes*12;
+        for(unsigned int n=retained_nodes;n<nodes;++n,r+=12,dst+=3) {
+            dst[0].x=r[0]; dst[0].y=r[1]; dst[0].z=r[2]; dst[0].w=r[3]-ox;
+            dst[1].x=r[4]; dst[1].y=r[5]; dst[1].z=r[6]; dst[1].w=r[7]-oy;
+            dst[2].x=r[8]; dst[2].y=r[9]; dst[2].z=r[10]; dst[2].w=r[11]-oz;
+        }
         memcpy(model_cached_rows+retained_nodes*12,rows+retained_nodes*12,(nodes-retained_nodes)*12*sizeof(float));
-
         ++model_palette_uploads;
-
     } else ++model_palette_reuses;
 
     model_cached_nodes=same_program?(model_cached_nodes>nodes?model_cached_nodes:nodes):nodes;

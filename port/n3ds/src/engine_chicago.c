@@ -45,14 +45,24 @@ static float angular_fade(const struct model_vertex_uncompressed *v,
     const struct rasterizer_model_skinning *skin,const real_vector3d *forward,int mode)
 {
     real_vector3d normal={0};
-    for(int i=0;i<2;++i) if(v->node_weights[i]) {
-        real_vector3d n;
-        matrix4x3_transform_vector(skin->node_matrices+v->nodes[i],&v->normal,&n);
-        for(int c=0;c<3;++c) normal.n[c]+=n.n[c]*v->node_weights[i];
+    if(v->node_weights[1]==0.f && v->node_weights[0]==1.f) {
+        const real_matrix4x3 *m=skin->node_matrices+v->nodes[0];
+        float s=m->scale,nx=v->normal.i,ny=v->normal.j,nz=v->normal.k;
+        if(s!=1.f) {nx*=s;ny*=s;nz*=s;}
+        normal.i=m->up.i*nz+m->left.i*ny+m->forward.i*nx;
+        normal.j=m->up.j*nz+m->left.j*ny+m->forward.j*nx;
+        normal.k=m->up.k*nz+m->left.k*ny+m->forward.k*nx;
+    } else {
+        for(int i=0;i<2;++i) if(v->node_weights[i]) {
+            real_vector3d n;
+            matrix4x3_transform_vector(skin->node_matrices+v->nodes[i],&v->normal,&n);
+            for(int c=0;c<3;++c) normal.n[c]+=n.n[c]*v->node_weights[i];
+        }
     }
-    float length=normalize3d(&normal);
-    assert(length>0);
-    float facing=PIN(fabsf(dot_product3d(&normal,forward)),0.f,1.f);
+    float n2=normal.i*normal.i+normal.j*normal.j+normal.k*normal.k;
+    assert(n2>0.f);
+    float dot=normal.i*forward->i+normal.j*forward->j+normal.k*forward->k;
+    float facing=PIN(fabsf(dot)/sqrtf(n2),0.f,1.f);
     return mode==2?facing:1.f-facing;
 }
 /* Original transparent-geometry counter: round the normalized animation,
@@ -241,6 +251,47 @@ static int chicago_cube_model_draw(const struct chicago_shader *material,short p
     return n3ds_gpu_chicago_relative_draw(&native,output,count,indices,index_count);
 }
 #endif
+extern int n3ds_parallel_range(int (*)(void *,unsigned int,unsigned int),void *,unsigned int,unsigned int,int);
+struct chicago_vertex_job {
+    const struct chicago_shader *material;
+    const struct rasterizer_model_begin_parameters *parameters;
+    const struct native_model_view *frame_view;
+    const struct model_vertex_uncompressed *cached;
+    const struct native_render_vertex *posed;
+    struct native_chicago_vertex *vertices;
+    const real_vector4d (*transforms)[2];
+    float relative_origin[3];
+    int vertex_fade;
+};
+/* Kevin Boggs: chicago_vertex_range */
+static int chicago_vertex_range(void *context,unsigned int begin,unsigned int end)
+{
+    struct chicago_vertex_job *job=context;
+    const struct chicago_shader *material=job->material;
+    const struct rasterizer_model_begin_parameters *parameters=job->parameters;
+    const struct native_model_view *frame_view=job->frame_view;
+    const struct model_vertex_uncompressed *cached=job->cached;
+    const struct native_render_vertex *posed=job->posed;
+    struct native_chicago_vertex *vertices=job->vertices;
+    const real_vector4d (*transforms)[2]=job->transforms;
+    const float *relative_origin=job->relative_origin;
+    int vertex_fade=job->vertex_fade;
+    long maps=material->maps.count;
+    for(unsigned int i=begin;i<end;++i) {
+        const struct native_render_vertex *skinned=posed+i;
+        const struct model_vertex_uncompressed *vertex=cached+i;
+        for(int c=0;c<3;++c) vertices[i].position[c]=skinned->position[c]-relative_origin[c];
+        memset(vertices[i].uv,0,sizeof(vertices[i].uv));
+        for(long m=0;m<maps;++m) for(int axis=0;axis<2;++axis)
+            vertices[i].uv[m][axis]=transforms[m][axis].n[0]*vertex->texcoord.x+
+                transforms[m][axis].n[1]*vertex->texcoord.y+transforms[m][axis].n[3];
+        if(vertex_fade) {
+            float fade=angular_fade(vertex,&parameters->skinning,&frame_view->camera_forward,material->fade_mode);
+            for(int c=0;c<4;++c) vertices[i].color[c]=fade;
+        }
+    }
+    return 1;
+}
 void n3ds_chicago_model_draw(const struct shader *shader,short permutation,
     const struct rasterizer_model_begin_parameters *parameters,const void *data,
     unsigned int count,short type,const unsigned short *indices,unsigned int index_count,const struct native_model_view *frame_view)
@@ -312,18 +363,22 @@ void n3ds_chicago_model_draw(const struct shader *shader,short permutation,
     assert(material->fade_mode>=0 && material->fade_mode<=2);
     /* Angular fading also occurs on alpha-blended level light volumes. */
     assert(material->fade_source>=0 && material->fade_source<=4);
-    boolean four=material->maps.count==4;
+    extern int n3ds_input_platform_original_model(void);
+    long map_limit=n3ds_input_platform_original_model()?MIN(material->maps.count,3):material->maps.count;
+    boolean four=map_limit==4;
     /* Subtraction and alpha interpolation fit one native TEV stage each.
      * Biased adds and four-map materials retain the bounded bake. */
-    if(!generic) for(m=0;m<material->maps.count-1;++m) {
+    if(!generic) for(m=0;m<map_limit-1;++m) {
         const struct chicago_map *map=TAG_BLOCK_GET_ELEMENT(&material->maps,m,struct chicago_map);
         assert(n3ds_cache_resolve(view,map,sizeof(*map))==map);
         if(!n3ds_chicago_native_function(map->color_function) || !n3ds_chicago_native_function(map->alpha_function)) four=TRUE;
     }
-    native.maps=four?1:material->maps.count; native.blend=material->blend;
+    native.maps=four?1:map_limit; native.blend=material->blend;
     native.alpha_test=!!(material->flags&1); native.two_sided=!!(material->flags&4);
     native.decal=!!(material->flags&2); native.fade=1.f;
     native.vertex_fade=material->fade_mode?2:0;
+    native.fade_mode=material->fade_mode;
+    memcpy(native.fade_dir,frame_view->camera_forward.n,sizeof(native.fade_dir));
     native.sky=!!(parameters->geometry_flags&(1u<<4));
     if(material->fade_source) {
         assert(parameters->animation.values);
@@ -344,7 +399,7 @@ void n3ds_chicago_model_draw(const struct shader *shader,short permutation,
             n3ds_log(text);reported=1;
         }
     }
-    for(m=0;m<material->maps.count;++m) {
+    for(m=0;m<map_limit;++m) {
         struct chicago_map adapted={0};
         const struct chicago_map *map;
         if(generic) {
@@ -376,7 +431,7 @@ void n3ds_chicago_model_draw(const struct shader *shader,short permutation,
             if(m<3) {color[m]=map->color_function;alpha[m]=map->alpha_function;replicate[m]=!!(map->flags&2);}
         } else {
             native.point[m]=!!(map->flags&1); native.clamp_u[m]=!!(map->flags&4); native.clamp_v[m]=!!(map->flags&8);
-            if(m<material->maps.count-1) {
+            if(m<map_limit-1) {
                 native.color_function[m]=map->color_function; native.alpha_function[m]=map->alpha_function;
                 native.alpha_replicate[m]=!!(map->flags&2);
             }
@@ -392,7 +447,7 @@ void n3ds_chicago_model_draw(const struct shader *shader,short permutation,
         native.clamp_u[0]=native.clamp_v[0]=1;
     }
     const struct model_vertex_uncompressed *cached=type==5?n3ds_model_decode_stream(data,count):NULL;
-    if(!four && !native.vertex_fade) {
+    if(!four) {
         extern int n3ds_model_chicago_gpu_draw(const struct model_vertex_uncompressed *,unsigned int,const unsigned short *,unsigned int,const struct native_chicago_material *,const float *);
         if(n3ds_model_chicago_gpu_draw(cached,count,indices,index_count,&native,transforms[0][0].n)) return;
     }
@@ -400,7 +455,11 @@ void n3ds_chicago_model_draw(const struct shader *shader,short permutation,
     const real_vector2d unit_scale={1.f,1.f};
     const struct native_render_vertex *posed=n3ds_model_skin_stream(cached,count,&parameters->skinning,&unit_scale,parameters->unique_identifier);
     float relative_origin[3]={0};if(!native.sky)n3ds_gpu_camera_origin(relative_origin);
-    for(i=0;i<count;++i) {
+    if(!four && cached && posed && count>=48) {
+        struct chicago_vertex_job job={material,parameters,frame_view,cached,posed,vertices,transforms,
+            {relative_origin[0],relative_origin[1],relative_origin[2]},native.vertex_fade};
+        n3ds_parallel_range(chicago_vertex_range,&job,count,48,2);
+    } else for(i=0;i<count;++i) {
         struct model_vertex_uncompressed decoded;
         struct native_render_vertex temporary;
         const struct native_render_vertex *skinned=posed?posed+i:&temporary;
@@ -414,7 +473,7 @@ void n3ds_chicago_model_draw(const struct shader *shader,short permutation,
             float uv=vertices[i].uv[0][axis]=vertex->texcoord.n[axis];
             bounds[axis]=MIN(bounds[axis],uv);bounds[axis+2]=MAX(bounds[axis+2],uv);
         }
-        else for(m=0;m<material->maps.count;++m) for(int axis=0;axis<2;++axis)
+        else for(m=0;m<map_limit;++m) for(int axis=0;axis<2;++axis)
             vertices[i].uv[m][axis]=transforms[m][axis].n[0]*vertex->texcoord.x+
                 transforms[m][axis].n[1]*vertex->texcoord.y+transforms[m][axis].n[3];
         if(native.vertex_fade) {

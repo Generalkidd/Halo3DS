@@ -254,6 +254,11 @@ static boolean combat_bot_local_detour(struct combat_bot_state *state, short que
 		*next_point = state->avoid_point;
 		return TRUE;
 	}
+	{
+		extern int n3ds_input_platform_original_model(void);
+		if (n3ds_input_platform_original_model() && ((tick + queue_index) % 3) != 0)
+			return FALSE;
+	}
 	forward_x = (destination->x - position->x) / length;
 	forward_y = (destination->y - position->y) / length;
 	start.z += 0.8f;
@@ -872,34 +877,39 @@ void n3ds_bots_fill_action(short queue_index, short identifier,
 	/* Retain an engaged enemy only while the original collision ray can see
 	 * them. Search other players every 12 ticks to bound LOS work in 16-player
 	 * matches; a vanished target triggers an immediate replacement scan. */
-	if (state->combat_target != NONE)
 	{
-		candidate = player_try_and_get(state->combat_target);
-		if (candidate && candidate != bot && candidate->unit_index != NONE &&
-			(!game_engine_has_teams() || candidate->team_index != bot->team_index))
+		extern int n3ds_input_platform_original_model(void);
+		int og_bot_original = n3ds_input_platform_original_model();
+		long perception_interval = og_bot_original ? 24 : 12;
+		if (state->combat_target != NONE)
 		{
-			struct object_datum *candidate_unit = object_try_and_get(candidate->unit_index);
-			if (candidate_unit && !TEST_FLAG(candidate_unit->object.damage_flags, _object_dead_bit))
+			candidate = player_try_and_get(state->combat_target);
+			if (candidate && candidate != bot && candidate->unit_index != NONE &&
+				(!game_engine_has_teams() || candidate->team_index != bot->team_index))
 			{
-				long world_index = combat_bot_world_object_index(candidate->unit_index);
-				candidate_unit = object_get(world_index);
-				if (combat_bot_can_see_object(bot->unit_index, &bot_position,
-					world_index, &candidate_unit->object.position))
+				struct object_datum *candidate_unit = object_try_and_get(candidate->unit_index);
+				if (candidate_unit && !TEST_FLAG(candidate_unit->object.damage_flags, _object_dead_bit))
 				{
-					target = candidate;
-					target_visible = TRUE;
-					enemy_position = candidate_unit->object.position;
-					best_distance2 = combat_bot_distance_squared(&bot_position, &enemy_position);
+					long world_index = combat_bot_world_object_index(candidate->unit_index);
+					candidate_unit = object_get(world_index);
+					boolean check_los = !og_bot_original || (((tick + queue_index) % 3) == 0);
+					if (!check_los || combat_bot_can_see_object(bot->unit_index, &bot_position,
+						world_index, &candidate_unit->object.position))
+					{
+						target = candidate;
+						target_visible = TRUE;
+						enemy_position = candidate_unit->object.position;
+						best_distance2 = combat_bot_distance_squared(&bot_position, &enemy_position);
+					}
 				}
 			}
+			if (!target)
+			{
+				state->combat_target = NONE;
+				state->last_perception_tick = -1000;
+			}
 		}
-		if (!target)
-		{
-			state->combat_target = NONE;
-			state->last_perception_tick = -1000;
-		}
-	}
-	if (!target && tick - state->last_perception_tick >= 12)
+		if (!target && tick - state->last_perception_tick >= perception_interval)
 	{
 		data_iterator_new(&iterator, player_data);
 		while ((candidate = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
@@ -929,6 +939,7 @@ void n3ds_bots_fill_action(short queue_index, short identifier,
 			}
 		}
 		state->last_perception_tick = tick;
+	}
 	}
 	if (!target)
 	{

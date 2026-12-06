@@ -35,6 +35,11 @@ int n3ds_gpu_texture_prepare_bind(unsigned int stage,void *resource,unsigned int
 int n3ds_gpu_texture_prepared_tests(void);
 int n3ds_gpu_texture_sampling_test(unsigned int stage, const unsigned int expected_corners[4]);
 void *n3ds_gpu_texture_create(const unsigned int *pixels, unsigned int width, unsigned int height);
+void *n3ds_gpu_texture_create_world(const unsigned int *pixels,unsigned int width,unsigned int height,
+    int format_kind,unsigned int levels,int prefer_vram,int trilinear);
+int n3ds_gpu_texture_in_vram(void *resource);
+void n3ds_gpu_textures_flush_vram_uploads(void);
+unsigned int n3ds_gpu_frame_counter(void);
 void *n3ds_gpu_texture_create_two_mips(const unsigned int *pixels, unsigned int width, unsigned int height);
 void *n3ds_gpu_texture_create_mips(const unsigned int *pixels, unsigned int width, unsigned int height,unsigned int levels);
 int n3ds_gpu_texture_set_lod_bias(void *resource,float bias);

@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace HaloSetup;
 
 public sealed record SetupOptions(string Source, string Destination, string Executable, string? CompatibilityFile = null,
-    bool LauncherOnly = false, string? PcMapsFolder = null);
+    bool LauncherOnly = false, string? PcMapsFolder = null, byte[]? ExecutableBytes = null);
 
 public static class Installer
 {
@@ -171,10 +171,19 @@ public static class Installer
             Data.Require(drive.DriveFormat.Equals("FAT32", StringComparison.OrdinalIgnoreCase),
                 "The 3DS needs a FAT32 SD card. This tool does not format or erase cards. You can also prepare a normal output folder and copy it to a FAT32 card later.");
         }
-        Data.Require(File.Exists(options.Executable), "Select an existing Halo3DS.3dsx game build. Download it from the Halo3DS release or use your own build.");
-        var exeInfo = new FileInfo(options.Executable);
-        Data.Require(exeInfo.Length is > 32 and < 32 * Data.Chunk, "The selected game build has an invalid size.");
-        byte[] executable = File.ReadAllBytes(options.Executable);
+        byte[] executable;
+        if (options.ExecutableBytes != null)
+        {
+            Data.Require(options.ExecutableBytes.Length is > 32 and < 32 * Data.Chunk, "The selected game build has an invalid size.");
+            executable = options.ExecutableBytes;
+        }
+        else
+        {
+            Data.Require(File.Exists(options.Executable), "Select an existing Halo3DS.3dsx game build. Download it from the Halo3DS release or use your own build.");
+            var exeInfo = new FileInfo(options.Executable);
+            Data.Require(exeInfo.Length is > 32 and < 32 * Data.Chunk, "The selected game build has an invalid size.");
+            executable = File.ReadAllBytes(options.Executable);
+        }
         Data.Require(executable.AsSpan(0, 4).SequenceEqual("3DSX"u8), "The selected game build is not a 3DSX file.");
         string game = SafePath(destination, "halo-source");
         string launcher = SafePath(destination, "3ds/Halo3DS/Halo3DS.3dsx");

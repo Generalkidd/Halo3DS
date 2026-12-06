@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Threading;
 using System.Windows.Forms;
 using HaloSetup;
 
@@ -46,17 +47,17 @@ namespace HaloSetup.Windows7
         readonly BackgroundWorker worker = new BackgroundWorker();
         CancellationTokenSource cancellation;
         StreamWriter log;
-        string logPath, temporaryBuild;
+        string logPath;
         string smokeReport;
         readonly string logDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Halo3DS Setup\\Logs");
 
         public SetupForm()
         {
             Text = "Halo3DS Setup " + GetType().Assembly.GetName().Version.ToString(3) + " - Windows 7";
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Segoe UI", 9F);
-            // CLR 2 WinForms does not consistently scale the outer window when
-            // started on a modern high-DPI desktop. Size it in device pixels;
-            // fonts remain native point-sized text, never bitmap-scaled.
+            // Size the window in device pixels so layout stays consistent across
+            // Windows 7 through Windows 11 high-DPI displays without bitmap scaling.
             AutoScaleMode = AutoScaleMode.None;
             float scale; using(var graphics=CreateGraphics())scale=graphics.DpiX/96F;
             Rectangle available=Screen.FromControl(this).WorkingArea;
@@ -113,12 +114,12 @@ namespace HaloSetup.Windows7
             prepare.Text="Prepare SD card"; prepare.AutoSize=true; prepare.Padding=new Padding(10,3,10,3); prepare.Click+=Start;
             cancel.Text="Cancel"; cancel.AutoSize=true; cancel.Enabled=false; cancel.Click+=delegate { cancellation.Cancel(); cancel.Enabled=false; status.Text="Cancelling safely..."; };
             var logs = new Button { Text="Open logs", AutoSize=true };
-            logs.Click+=delegate { try { Directory.CreateDirectory(logDirectory); System.Diagnostics.Process.Start("explorer.exe", "\""+logDirectory+"\""); } catch(Exception e) { ShowError(e.Message); } };
+            logs.Click+=delegate { try { Directory.CreateDirectory(logDirectory); System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(logDirectory) { UseShellExecute = true }); } catch(Exception e) { ShowError(e.Message); } };
             var sourceButton=new Button{Text="Source / licenses",AutoSize=true};
             sourceButton.Click+=delegate { using(var dialog=new SaveFileDialog {FileName="Halo3DS-Setup-Windows7-Source.zip",Filter="ZIP archive|*.zip"})if(dialog.ShowDialog(this)==DialogResult.OK)try {
                 using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("HaloSetup.Source.zip"))
                 using(var output=new FileStream(dialog.FileName,FileMode.Create,FileAccess.Write))
-                {byte[] buffer=new byte[65536];int n;while((n=resource.Read(buffer,0,buffer.Length))>0)output.Write(buffer,0,n);}
+                { resource.CopyTo(output); }
             }catch(Exception error){ShowError(error.Message);} };
             actions.Controls.Add(prepare); actions.Controls.Add(cancel); actions.Controls.Add(logs);actions.Controls.Add(sourceButton); footer.Controls.Add(actions,0,2);
             FormClosing+=delegate(object sender,FormClosingEventArgs e) { if(worker.IsBusy) { e.Cancel=true; cancellation.Cancel(); cancel.Enabled=false; status.Text="Cancelling safely... Close the window once cancellation finishes."; } };
@@ -162,7 +163,7 @@ namespace HaloSetup.Windows7
                 Data.Require(updateOnly.Checked || source.Text.Trim().Length>0 || pcSource.Text.Trim().Length>0,"Choose your Xbox XISO or dumped maps folder first.");
                 Directory.CreateDirectory(logDirectory);
                 logPath=Path.Combine(logDirectory,"windows7-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")+".txt");
-                log=new StreamWriter(logPath);log.AutoFlush=true;log.WriteLine("Halo3DS Setup Windows 7 1.20.2 | OS: "+Environment.OSVersion+" | CLR: "+Environment.Version);
+                log=new StreamWriter(logPath);log.AutoFlush=true;log.WriteLine("Halo3DS Setup Windows 7 1.20.3 | OS: "+Environment.OSVersion+" | CLR: "+Environment.Version);
                 cancellation=new CancellationTokenSource(); progress.Value=0; SetBusy(true);
                 worker.RunWorkerAsync(new SetupOptions(source.Text.Trim(),target,build.Text.Trim(),extra.Text.Trim(),updateOnly.Checked || source.Text.Trim().Length==0,pcSource.Text.Trim()));
             }
@@ -171,19 +172,17 @@ namespace HaloSetup.Windows7
         void Work(object sender,DoWorkEventArgs e)
         {
             var options=(SetupOptions)e.Argument;
-            try
+            if(options.Executable.Length==0)
             {
-                if(options.Executable.Length==0)
+                using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("HaloSetup.Halo3DS.3dsx"))
+                using(var memory=new MemoryStream())
                 {
-                    temporaryBuild=Path.Combine(Path.GetTempPath(),"halo3ds-win7-"+Guid.NewGuid().ToString("N")+".3dsx");
-                    using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("HaloSetup.Halo3DS.3dsx"))
-                    using(var output=new FileStream(temporaryBuild,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-                    { byte[] buffer=new byte[65536];int n;while((n=resource.Read(buffer,0,buffer.Length))>0)output.Write(buffer,0,n); }
-                    options.Executable=temporaryBuild;
+                    Data.Require(resource!=null,"The included Halo3DS launcher is missing from setup.");
+                    resource.CopyTo(memory);
+                    options.ExecutableBytes=memory.ToArray();
                 }
-                e.Result=Installer.Run(options,this,cancellation.Token);
             }
-            finally { if(temporaryBuild!=null){try{File.Delete(temporaryBuild);}catch(IOException){}temporaryBuild=null;} }
+            e.Result=Installer.Run(options,this,cancellation.Token);
         }
         public void Report(SetupProgress value)
         {
@@ -196,8 +195,8 @@ namespace HaloSetup.Windows7
             {
                 log.WriteLine(e.Error);log.Dispose();log=null;
                 if(smokeReport!=null){File.WriteAllText(smokeReport,e.Error.ToString());Environment.ExitCode=1;Close();return;}
-                status.Text=e.Error is HaloSetup.OperationCanceledException ? "Cancelled. Run setup again to finish preparing the card." : "Setup could not finish. Your log is available with Open logs.";
-                if(!(e.Error is HaloSetup.OperationCanceledException))ShowError(e.Error.Message+"\r\n\r\nLog: "+logPath);
+                status.Text=e.Error is OperationCanceledException ? "Cancelled. Run setup again to finish preparing the card." : "Setup could not finish. Your log is available with Open logs.";
+                if(!(e.Error is OperationCanceledException))ShowError(e.Error.Message+"\r\n\r\nLog: "+logPath);
                 return;
             }
             var result=(SetupResult)e.Result;log.WriteLine("Completed: "+result.Destination);log.Dispose();log=null;

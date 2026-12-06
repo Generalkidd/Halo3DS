@@ -19,7 +19,7 @@ from tools.shaders import generate, verify_linked
 PORT = Path(__file__).resolve().parent
 ROOT = PORT.parents[1]
 COMMON = ['-march=armv6k', '-mfloat-abi=hard', '-mfpu=vfp', '-marm', '-mno-unaligned-access',
-          '-mtp=soft', '-O2', '-g', '-ffunction-sections', '-fdata-sections', '-fno-strict-aliasing', '-fwrapv']
+          '-mtp=soft', '-O2', '-fno-math-errno', '-g', '-ffunction-sections', '-fdata-sections', '-fno-strict-aliasing', '-fwrapv']
 WRAPS = ['free', 'debug_free', 'datum_new', 'data_iterator_new', 'data_verify', 'realloc', 'write']
 
 
@@ -161,8 +161,7 @@ def main():
     digest.update(bytes([args.experimental_render_commands]))
     digest.update(bytes([args.experimental_render_worker]))
     build_id = int(digest.hexdigest()[:8],16)
-    defines = [f'-DHALO_N3DS_CHECKPOINT_BUILD=0x{build_id:08x}u','-DHALO_N3DS_CHECKPOINT_FEATURE=1',f'-DHALO_N3DS_MISSION_TICKS={args.test_frames}']
-    if args.experimental_physics_15hz: defines.append('-DHALO_N3DS_PHYSICS_15HZ=1')
+    defines = [f'-DHALO_N3DS_CHECKPOINT_BUILD=0x{build_id:08x}u','-DHALO_N3DS_CHECKPOINT_FEATURE=1',f'-DHALO_N3DS_MISSION_TICKS={args.test_frames}','-DHALO_N3DS_PHYSICS_15HZ=1']
     if args.experimental_render_packets:
         defines.append('-DHALO_N3DS_MODEL_PACKETS=1')
         if args.experimental_render_packets in ('parallel','combined'): defines.append('-DHALO_N3DS_PACKET_PREPARE=1')

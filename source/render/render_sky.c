@@ -26,6 +26,9 @@ symbols in this file:
 #include "models/models.h"
 #include "objects/objects.h"
 #include "scenario/scenario.h"
+#ifdef HALO_N3DS
+extern int n3ds_input_platform_original_model(void);
+#endif
 
 /* ---------- constants */
 
@@ -113,8 +116,31 @@ void render_sky(
 
 		if (render.visible_sky_model)
 		{
+#ifdef HALO_N3DS
+			boolean og_original = n3ds_input_platform_original_model() != 0;
+			static real_matrix4x3 og_sky_nodes[MAXIMUM_NODES_PER_ANIMATION];
+			static long og_sky_model = NONE;
+			static short og_sky_node_count = 0;
+			static long og_sky_frame = -100;
+			boolean og_use_cached = FALSE;
+#endif
 			sky = scenario_get_sky(render.visible_sky_index);
 			model = model_definition_get(sky->model.index);
+#ifdef HALO_N3DS
+			if (og_original &&
+				og_sky_model == sky->model.index &&
+				og_sky_node_count == model->nodes.count &&
+				model->nodes.count <= MAXIMUM_NODES_PER_ANIMATION &&
+				(sky->animation_graph.index == NONE ||
+					sky->animations.count == 0 ||
+					(render.frame_index >= og_sky_frame && render.frame_index - og_sky_frame < 8)))
+			{
+				csmemcpy(node_matrices, og_sky_nodes, (size_t)model->nodes.count * sizeof(real_matrix4x3));
+				og_use_cached = TRUE;
+			}
+			if (!og_use_cached)
+			{
+#endif
 			model_get_node_orientations(model, node_orientations);
 
 			if (sky->animation_graph.index != NONE)
@@ -158,6 +184,16 @@ void render_sky(
 				global_origin3d,
 				global_forward3d,
 				global_up3d);
+#ifdef HALO_N3DS
+				if (og_original && model->nodes.count <= MAXIMUM_NODES_PER_ANIMATION)
+				{
+					csmemcpy(og_sky_nodes, node_matrices, (size_t)model->nodes.count * sizeof(real_matrix4x3));
+					og_sky_model = sky->model.index;
+					og_sky_node_count = (short)model->nodes.count;
+					og_sky_frame = render.frame_index;
+				}
+			}
+#endif
 
 			for (i = 0; i < sky->render_model_regions.count; i++)
 			{
@@ -168,6 +204,9 @@ void render_sky(
 				region_scales[i] = 1.f;
 			}
 
+#ifdef HALO_N3DS
+			if (!og_original)
+#endif
 			for (i = 0; i < sky->lights.count; i++)
 			{
 				struct sky_light *light = TAG_BLOCK_GET_ELEMENT(

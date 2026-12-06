@@ -28,7 +28,7 @@ static void resolution_trial(struct resolution_policy *p,int level)
 static int resolution_policy_step_profile(struct resolution_policy *p,float work,float gpu,float wait,float prepare,int original)
 {
  const float limit=1000.f/28.f;
- const int minimum=original?1:0;
+ const int minimum=original?2:0;
  if(p->level<minimum)p->level=minimum;
  if(!isfinite(work) || !isfinite(gpu) || !isfinite(wait) || !isfinite(prepare) || work<0 || gpu<0 || wait<0 || prepare<0)return p->level;
  /* Loading, checkpoints and debugger stops do not describe steady rendering. */

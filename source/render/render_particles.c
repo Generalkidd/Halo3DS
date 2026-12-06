@@ -137,7 +137,7 @@ void render_particles(
     extern void n3ds_log(const char *);
     static unsigned int native_selected,native_omitted,native_frames;
     int native_original=n3ds_input_platform_original_model();
-    unsigned int native_draw_count=0,native_draw_cap=native_original?64:192;
+    unsigned int native_draw_count=0,native_draw_cap=native_original?20:192;
 #endif
 	struct rendered_particle_datum rendered_particles[MAXIMUM_RENDERED_PARTICLES];
 	short group_particle_counts[MAXIMUM_RENDERED_PARTICLE_GROUPS];

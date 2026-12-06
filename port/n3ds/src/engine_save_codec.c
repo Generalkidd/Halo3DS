@@ -5,10 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include "engine_parallel.h"
 #define LZ4_HEAPMODE 1
 #include "../vendor/lz4/lz4.c"
 enum { SAVE_BLOCK=32768, SAVE_LIMIT=0x345000, SAVE_BLOCKS=(SAVE_LIMIT+SAVE_BLOCK-1)/SAVE_BLOCK };
-struct save_block { unsigned int refs,packed,checksum; unsigned char data[]; };
+struct save_block { unsigned int refs,packed,checksum; unsigned char raw; unsigned char data[]; };
 struct save_snapshot {
     unsigned int refs,bytes,packed,checksum;
     struct save_block *blocks[SAVE_BLOCKS];
@@ -35,7 +36,8 @@ int n3ds_save_snapshot_validate(const void *snapshot)
     unsigned int total=0;
     for(unsigned int i=0;i<(s->bytes+SAVE_BLOCK-1)/SAVE_BLOCK;++i) {
         const struct save_block *b=s->blocks[i];
-        if(!b || !b->packed || b->packed>(unsigned int)LZ4_compressBound(SAVE_BLOCK) ||
+        unsigned int max_packed=b&&b->raw?SAVE_BLOCK:(unsigned int)LZ4_compressBound(SAVE_BLOCK);
+        if(!b || !b->packed || b->packed>max_packed ||
            b->checksum!=n3ds_save_memory_crc(b->data,b->packed,NULL,0))return 0;
         total+=b->packed;
     }
@@ -52,7 +54,13 @@ int n3ds_save_snapshot_read(const void *snapshot,unsigned int offset,void *out,u
     const struct save_snapshot *s=snapshot;
     if(!s || offset%SAVE_BLOCK || offset>=s->bytes || bytes!=(s->bytes-offset>SAVE_BLOCK?SAVE_BLOCK:s->bytes-offset))return 0;
     const struct save_block *b=s->blocks[offset/SAVE_BLOCK];
-    return b && n3ds_save_unpack(b->data,b->packed,out,bytes);
+    if(!b) return 0;
+    if(b->raw) {
+        if(b->packed!=bytes) return 0;
+        memcpy(out,b->data,bytes);
+        return 1;
+    }
+    return n3ds_save_unpack(b->data,b->packed,out,bytes);
 }
 /* Kevin Boggs: snapshot_zero_block */
 static int snapshot_zero_block(const unsigned char *source,unsigned int bytes)
@@ -68,6 +76,57 @@ static int snapshot_zero_block(const unsigned char *source,unsigned int bytes)
     while(bytes--){if(*source++)return 0;}
     return 1;
 }
+struct snapshot_compress_context {
+    const unsigned char *input;
+    unsigned int bytes;
+    int accel,use_raw;
+    const struct save_snapshot *old;
+    LZ4_stream_t *codecs[2];
+    unsigned char *scratch[2];
+    unsigned int indices[SAVE_BLOCKS];
+    struct save_block *blocks[SAVE_BLOCKS];
+    unsigned char reused[SAVE_BLOCKS];
+};
+/* Kevin Boggs: snapshot_compress_range */
+static int snapshot_compress_range(void *context,unsigned int begin,unsigned int end)
+{
+    struct snapshot_compress_context *ctx=context;
+    unsigned int wid=begin?1u:0u;
+    LZ4_stream_t *codec=ctx->codecs[wid];
+    unsigned char *packed=ctx->scratch[wid];
+    unsigned int bound=(unsigned int)LZ4_compressBound(SAVE_BLOCK);
+    for(unsigned int k=begin;k<end;++k) {
+        unsigned int i=ctx->indices[k];
+        unsigned int offset=i*SAVE_BLOCK;
+        unsigned int n=ctx->bytes-offset;if(n>SAVE_BLOCK)n=SAVE_BLOCK;
+        const unsigned char *src=ctx->input+offset;
+        if(ctx->use_raw) {
+            unsigned int crc=n3ds_save_memory_crc(src,n,NULL,0);
+            struct save_block *b=ctx->old?ctx->old->blocks[i]:NULL;
+            if(b && b->raw && b->packed==n && b->checksum==crc && !memcmp(b->data,src,n)) {
+                ctx->blocks[k]=b;ctx->reused[k]=1;
+            } else {
+                b=malloc(sizeof(*b)+n);if(!b) return 0;
+                b->refs=1;b->packed=n;b->raw=1;memcpy(b->data,src,n);b->checksum=crc;
+                ctx->blocks[k]=b;ctx->reused[k]=0;
+            }
+            continue;
+        }
+        unsigned int count=(unsigned int)LZ4_compress_fast_extState_fastReset(
+            codec,(const char *)src,(char *)packed,(int)n,(int)bound,ctx->accel);
+        if(!count) return 0;
+        unsigned int crc=n3ds_save_memory_crc(packed,count,NULL,0);
+        struct save_block *b=ctx->old?ctx->old->blocks[i]:NULL;
+        if(b && !b->raw && b->packed==count && b->checksum==crc && !memcmp(b->data,packed,count)) {
+            ctx->blocks[k]=b;ctx->reused[k]=1;
+        } else {
+            b=malloc(sizeof(*b)+count);if(!b) return 0;
+            b->refs=1;b->packed=count;b->raw=0;memcpy(b->data,packed,count);b->checksum=crc;
+            ctx->blocks[k]=b;ctx->reused[k]=0;
+        }
+    }
+    return 1;
+}
 /* Kevin Boggs: n3ds_save_snapshot_create_reusing */
 void *n3ds_save_snapshot_create_reusing(const void *input,unsigned int bytes,const void *previous)
 {
@@ -75,43 +134,63 @@ void *n3ds_save_snapshot_create_reusing(const void *input,unsigned int bytes,con
     const struct save_snapshot *old=previous;
     if(old && old->bytes!=bytes)old=NULL;
     struct save_snapshot *s=calloc(1,sizeof(*s));
-    unsigned char *packed=malloc(LZ4_compressBound(SAVE_BLOCK));
-    struct save_block *zero_block=NULL;
-    LZ4_stream_t *codec=malloc(sizeof(*codec));
-    if(!s || !packed || !codec || !LZ4_initStream(codec,sizeof(*codec))) {
-        free(s);free(packed);free(codec);return NULL;
+    int original=n3ds_input_platform_original_model();
+    unsigned int bound=(unsigned int)LZ4_compressBound(SAVE_BLOCK);
+    struct snapshot_compress_context *ctx=calloc(1,sizeof(*ctx));
+    if(!s || !ctx) {free(s);free(ctx);return NULL;}
+    ctx->input=(const unsigned char *)input;ctx->bytes=bytes;ctx->old=old;
+    ctx->accel=1;
+    ctx->use_raw=!original;
+    if(!ctx->use_raw) {
+        ctx->codecs[0]=malloc(sizeof(*ctx->codecs[0]));
+        ctx->scratch[0]=malloc(bound);
+        if(!ctx->codecs[0] || !ctx->scratch[0] || !LZ4_initStream(ctx->codecs[0],sizeof(*ctx->codecs[0]))) {
+            free(ctx->codecs[0]);free(ctx->scratch[0]);free(ctx);free(s);return NULL;
+        }
     }
-    unsigned int limit=n3ds_input_platform_original_model()?1536*1024:SAVE_LIMIT+4096;
-    s->refs=1;s->bytes=bytes;
-    for(unsigned int offset=0,i=0;offset<bytes;offset+=SAVE_BLOCK,++i) {
+    unsigned int limit=original?1536*1024:SAVE_LIMIT+4096;
+    unsigned int block_count=(bytes+SAVE_BLOCK-1)/SAVE_BLOCK;
+    unsigned char is_zero[SAVE_BLOCKS]={0};
+    unsigned int first_zero=SAVE_BLOCKS,nz_count=0;
+    for(unsigned int i=0;i<block_count;++i) {
+        unsigned int offset=i*SAVE_BLOCK;
         unsigned int n=bytes-offset;if(n>SAVE_BLOCK)n=SAVE_BLOCK;
-        const unsigned char *source=(const unsigned char *)input+offset;
-        int zero=n==SAVE_BLOCK && snapshot_zero_block(source,n);
-        /* Empty arena blocks dominate campaign saves. Reuse them without a
-         * decompress/compare pass over several megabytes. Other blocks are
-         * compared only after compression, when the buffers are much smaller. */
-        if(zero && zero_block) {
-            s->blocks[i]=zero_block;++zero_block->refs;
+        if(n==SAVE_BLOCK && snapshot_zero_block(ctx->input+offset,n)) {
+            is_zero[i]=1;
+            if(first_zero==SAVE_BLOCKS) {first_zero=i;ctx->indices[nz_count++]=i;}
         } else {
-            unsigned int count=LZ4_compress_fast_extState_fastReset(codec,(const char *)source,(char *)packed,n,LZ4_compressBound(SAVE_BLOCK),1);
-            if(!count || s->packed+count>limit)goto fail;
-            unsigned int crc=n3ds_save_memory_crc(packed,count,NULL,0);
-            struct save_block *b=old?old->blocks[i]:NULL;
-            if(b && b->packed==count && b->checksum==crc && !memcmp(b->data,packed,count)) {
-                ++b->refs;
-            } else {
-                b=malloc(sizeof(*b)+count);if(!b)goto fail;
-                b->refs=1;b->packed=count;memcpy(b->data,packed,count);b->checksum=crc;
-            }
-            s->blocks[i]=b;
-            if(zero)zero_block=b;
+            ctx->indices[nz_count++]=i;
+        }
+    }
+    int ok=1;
+    if(nz_count) {
+        if(!original && nz_count>=4) ok=n3ds_parallel_range(snapshot_compress_range,ctx,nz_count,4,0);
+        else ok=snapshot_compress_range(ctx,0,nz_count);
+    }
+    s->refs=1;s->bytes=bytes;
+    if(!ok) {
+        for(unsigned int k=0;k<nz_count;++k) if(ctx->blocks[k] && !ctx->reused[k]) free(ctx->blocks[k]);
+        goto fail;
+    }
+    for(unsigned int k=0;k<nz_count;++k) {
+        unsigned int i=ctx->indices[k];
+        if(ctx->reused[k]) ++ctx->blocks[k]->refs;
+        s->blocks[i]=ctx->blocks[k];
+    }
+    struct save_block *zero_block=first_zero<SAVE_BLOCKS?s->blocks[first_zero]:NULL;
+    for(unsigned int i=0;i<block_count;++i) {
+        if(is_zero[i] && !s->blocks[i]) {
+            s->blocks[i]=zero_block;++zero_block->refs;
         }
         s->packed+=s->blocks[i]->packed;
-        if(s->packed>limit)goto fail;
+        if(s->packed>limit) goto fail;
     }
-    s->checksum=snapshot_checksum(s);free(packed);free(codec);return s;
+    s->checksum=snapshot_checksum(s);
+    free(ctx->codecs[0]);free(ctx->codecs[1]);free(ctx->scratch[0]);free(ctx->scratch[1]);free(ctx);
+    return s;
 fail:
-    free(packed);free(codec);n3ds_save_snapshot_release(s);return NULL;
+    free(ctx->codecs[0]);free(ctx->codecs[1]);free(ctx->scratch[0]);free(ctx->scratch[1]);free(ctx);
+    n3ds_save_snapshot_release(s);return NULL;
 }
 void *n3ds_save_snapshot_create(const void *input,unsigned int bytes)
 {return n3ds_save_snapshot_create_reusing(input,bytes,NULL);}

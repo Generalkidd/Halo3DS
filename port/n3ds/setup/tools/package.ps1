@@ -22,7 +22,7 @@ Copy-Item -LiteralPath (Join-Path $setupRoot 'Licenses') -Destination $releasePa
 $sourcePath = Join-Path $releasePath 'Source'
 New-Item -ItemType Directory -Path $sourcePath | Out-Null
 Get-HaloSetupSourceFiles $setupRoot | ForEach-Object {
-        $relative = [System.IO.Path]::GetRelativePath($repositoryRoot,$_.FullName)
+        $relative = $_.FullName.Substring($repositoryRoot.TrimEnd('\','/').Length + 1)
         $target = Join-Path $sourcePath $relative
         New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
         Copy-Item -LiteralPath $_.FullName -Destination $target

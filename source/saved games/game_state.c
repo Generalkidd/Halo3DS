@@ -238,6 +238,18 @@ void game_state_call_before_load_procs(
 void game_state_call_after_load_procs(
 	void)
 {
+#ifdef HALO_N3DS
+	{
+		extern unsigned int n3ds_collision_static_epoch, n3ds_collision_dyn_topo_epoch, n3ds_collision_dyn_epoch;
+		++n3ds_collision_static_epoch;
+		++n3ds_collision_dyn_topo_epoch;
+		++n3ds_collision_dyn_epoch;
+	}
+#endif
+#ifdef HALO_N3DS
+    extern void n3ds_og_object_cache_reset(void);
+    n3ds_og_object_cache_reset();
+#endif
 #ifdef HALO_N3DS_PHYSICS_15HZ
     /* Transient movement credit and held animations cannot cross a restore. */
     extern void n3ds_biped_physics_reset(void);

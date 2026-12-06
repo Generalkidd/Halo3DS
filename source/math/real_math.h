@@ -933,19 +933,31 @@ extern const real_rectangle3d *global_null_rectangle3d;
 __inline real sine(
 	real angle)
 {
+#ifdef HALO_N3DS
+	return sinf(angle);
+#else
 	return sin(angle);
+#endif
 }
 
 __inline real cosine(
 	real angle)
 {
+#ifdef HALO_N3DS
+	return cosf(angle);
+#else
 	return cos(angle);
+#endif
 }
 
 __inline real tangent(
 	real angle)
 {
+#ifdef HALO_N3DS
+	return tanf(angle);
+#else
 	return tan(angle);
+#endif
 }
 
 #ifdef REAL_MATH_EXTERNAL_ARCTANGENT
@@ -957,20 +969,32 @@ __inline real arctangent(
 	real y,
 	real x)
 {
+#ifdef HALO_N3DS
+	return atan2f(y, x);
+#else
 	return atan2(y, x);
+#endif
 }
 #endif
 
 __inline real arccosine(
 	real x)
 {
+#ifdef HALO_N3DS
+	return acosf(x);
+#else
 	return acos(x);
+#endif
 }
 
 __inline real arcsine(
 	real x)
 {
+#ifdef HALO_N3DS
+	return asinf(x);
+#else
 	return asin(x);
+#endif
 }
 
 #ifdef REAL_MATH_EXTERNAL_SIGNED_ANGULAR_DIFFERENCE
@@ -1005,7 +1029,11 @@ real square_root(
 __inline real square_root(
 	real x)
 {
+#ifdef HALO_N3DS
+	return sqrtf(x);
+#else
 	return sqrt(x);
+#endif
 }
 #endif
 
@@ -1019,7 +1047,11 @@ __inline real power(
 	real a, 
 	real b)
 {
+#ifdef HALO_N3DS
+	return powf(a, b);
+#else
 	return pow(a, b);
+#endif
 }
 
 __inline real_point2d *set_real_point2d(
@@ -1883,7 +1915,11 @@ __inline boolean valid_realcmp(
 	real b)
 {
 	real y = a - b;
+#ifdef HALO_N3DS
+	return valid_real(y) && fabsf(y) < 0.001f;
+#else
 	return valid_real(y) && fabs(y) < 0.001f;
+#endif
 }
 
 __inline boolean valid_real_point2d(

@@ -119,6 +119,10 @@ symbols in this file:
 
 #undef REAL_MATH_EXTERNAL_POINT_FROM_LINE3D
 
+#ifdef HALO_N3DS
+#include "engine_collision_clusters.inl"
+#endif
+
 /* ---------- constants */
 
 /* ---------- macros */
@@ -550,6 +554,99 @@ boolean collision_test_vector(
 
 			structure_cluster_marker_begin();
 			object_marker_begin();
+#ifdef HALO_N3DS
+			{
+				const float px0 = point->x, py0 = point->y, pz0 = point->z;
+				const float vx = vector->i, vy = vector->j, vz = vector->k;
+				const float px1 = px0 + vx, py1 = py0 + vy, pz1 = pz0 + vz;
+				const float min_x = px0 < px1 ? px0 : px1, max_x = px0 > px1 ? px0 : px1;
+				const float min_y = py0 < py1 ? py0 : py1, max_y = py0 > py1 ? py0 : py1;
+				const float min_z = pz0 < pz1 ? pz0 : pz1, max_z = pz0 > pz1 ? pz0 : pz1;
+				const float seg_a = vx * vx + vy * vy + vz * vz;
+				const unsigned int type_flags = flags & _collision_test_objects_all_types_flags;
+				const int sight_only = !(type_flags & ~_collision_test_objects_sight_blocking_flags);
+				const int multi_cluster = bsp_result.leaf_count > 1;
+				const int want_scenery = !!(type_flags & FLAG(_collision_test_objects_scenery_bit));
+				for (leaf_index = 0; leaf_index < bsp_result.leaf_count; leaf_index++)
+				{
+					long leaf = bsp_result.leaf_indices[leaf_index];
+					long cluster_index = (leaf == NONE) ? NONE : TAG_BLOCK_GET_ELEMENT(
+						&global_structure_bsp_get()->leaves, leaf & LONG_MAX, struct structure_leaf)->cluster_index;
+					if (!structure_cluster_mark(cluster_index)) continue;
+					const struct n3ds_coll_cluster *cc = n3ds_coll_cluster_prepare(cluster_index);
+					if (cc) {
+						if (want_scenery && cc->static_count) {
+							const struct n3ds_coll_entry *e = &n3ds_coll_static_pool[cc->static_start];
+							const struct n3ds_coll_entry *end = e + cc->static_count;
+							for (; e < end; ++e) {
+								float r = e->r;
+								if (e->cx + r < min_x || e->cx - r > max_x ||
+								    e->cy + r < min_y || e->cy - r > max_y ||
+								    e->cz + r < min_z || e->cz - r > max_z) continue;
+								if (e->object_index == ignore_object_index) continue;
+								if (!n3ds_coll_ray_hits_sphere(px0, py0, pz0, vx, vy, vz, seg_a, e->cx, e->cy, e->cz, r)) continue;
+								if (multi_cluster) {
+									struct object_datum *cand = object_header_get(e->object_index)->datum;
+									if (cand->object.magic_number == global_object_marker) continue;
+									cand->object.magic_number = global_object_marker;
+								}
+								if (object_test_vector(e->object_index, flags, bsp_flags, point, vector, ignore_object_index, collision)) {
+									hit = TRUE;
+									if (any_hit) goto objects_done;
+								}
+							}
+						}
+						unsigned int dn = sight_only ? cc->dyn_sight_count : cc->dyn_count;
+						if (dn) {
+							const struct n3ds_coll_entry *e = &n3ds_coll_dyn_pool[cc->dyn_start];
+							const struct n3ds_coll_entry *end = e + dn;
+							for (; e < end; ++e) {
+								unsigned int m = e->mask;
+								if (!(m & N3DS_COLL_FLAG_HAS_SIBLING)) {
+									if (!(m & type_flags) || (m & N3DS_COLL_FLAG_INVISIBLE) || e->object_index == ignore_object_index) continue;
+									float r = e->r;
+									if (e->cx + r < min_x || e->cx - r > max_x ||
+									    e->cy + r < min_y || e->cy - r > max_y ||
+									    e->cz + r < min_z || e->cz - r > max_z) continue;
+									if (!n3ds_coll_ray_hits_sphere(px0, py0, pz0, vx, vy, vz, seg_a, e->cx, e->cy, e->cz, r)) continue;
+								}
+								if (multi_cluster) {
+									struct object_datum *cand = object_header_get(e->object_index)->datum;
+									if (cand->object.magic_number == global_object_marker) continue;
+									cand->object.magic_number = global_object_marker;
+								}
+								if (object_test_vector(e->object_index, flags, bsp_flags, point, vector, ignore_object_index, collision)) {
+									hit = TRUE;
+									if (any_hit) goto objects_done;
+								}
+							}
+						}
+						continue;
+					}
+					long reference_index;
+					long object_index;
+					for (object_index = cluster_get_first_collideable_object(&reference_index, cluster_index);
+						object_index != NONE;
+						object_index = reference_list_get_next_datum_index(collideable_object_cluster_partition.data_reference_data,&reference_index))
+					{
+						struct object_datum *candidate=object_header_get(object_index)->datum;
+						if(candidate->object.magic_number==global_object_marker)continue;
+						candidate->object.magic_number=global_object_marker;
+						if(candidate->object.next_object_index==NONE &&
+						   (object_index==ignore_object_index ||
+						    TEST_FLAG(candidate->object.flags,_object_invisible_bit) ||
+						    !TEST_FLAG(flags,candidate->object.type+_collision_test_objects_first_type_bit) ||
+						    !fast_vector_intersects_sphere(point,vector,&candidate->object.bounding_sphere_center,
+						                                   candidate->object.bounding_sphere_radius)))
+							continue;
+						if (object_test_vector(object_index, flags, bsp_flags, point, vector, ignore_object_index, collision)) {
+							hit = TRUE;
+							if (any_hit) goto objects_done;
+						}
+					}
+				}
+			}
+#else
 			for (leaf_index = 0; leaf_index < bsp_result.leaf_count; leaf_index++)
 			{
 				long leaf = bsp_result.leaf_indices[leaf_index];
@@ -576,34 +673,7 @@ boolean collision_test_vector(
 						object_index != NONE;
 						object_index = reference_list_get_next_datum_index(collideable_object_cluster_partition.data_reference_data,&reference_index))
 					{
-#ifdef HALO_N3DS
-                        /* Share the checked datum lookup between marking and
-                         * the common root miss. Keep recursive sibling lists
-                         * intact and use the original sphere predicate. */
-                        struct object_datum *candidate=object_header_get(object_index)->datum;
-                        if(candidate->object.magic_number==global_object_marker)continue;
-                        candidate->object.magic_number=global_object_marker;
-                        if(candidate->object.next_object_index==NONE &&
-                           (object_index==ignore_object_index ||
-                            TEST_FLAG(candidate->object.flags,_object_invisible_bit) ||
-                            !TEST_FLAG(flags,candidate->object.type+_collision_test_objects_first_type_bit) ||
-                            !fast_vector_intersects_sphere(point,vector,&candidate->object.bounding_sphere_center,
-                                                           candidate->object.bounding_sphere_radius))) {
-#ifdef HALO_N3DS_COLLISION_RAY_VERIFY
-                            struct collision_result reference=*collision;
-                            boolean reference_hit=object_test_vector(object_index,flags,bsp_flags,point,vector,ignore_object_index,&reference);
-                            if(reference_hit || csmemcmp(&reference,collision,sizeof(reference))) {
-                                extern void n3ds_log(const char *);
-                                n3ds_log("RESULT: FAIL ray prefilter changed collision");
-                                abort();
-                            }
-#endif
-                            continue;
-                        }
-                        if (
-#else
 						if (object_mark_function(object_index) &&
-#endif
 							object_test_vector(
 								object_index,
 								flags,
@@ -619,6 +689,7 @@ boolean collision_test_vector(
 					}
 				}
 			}
+#endif
 objects_done:
 			object_marker_end();
 			structure_cluster_marker_end();
@@ -890,6 +961,82 @@ boolean collision_get_features_in_sphere(
 
 			structure_cluster_marker_begin();
 			object_marker_begin();
+#ifdef HALO_N3DS
+			{
+				const float cx0 = center->x, cy0 = center->y, cz0 = center->z;
+				const int multi_cluster = result.leaf_count > 1;
+				for (leaf_reference_index = 0; leaf_reference_index < result.leaf_count; leaf_reference_index++)
+				{
+					long leaf_index = result.leaf_indices[leaf_reference_index];
+					struct structure_leaf const *leaf = TAG_BLOCK_GET_ELEMENT(
+						&structure_bsp->leaves, leaf_index & LONG_MAX, struct structure_leaf);
+					if (!structure_cluster_mark(leaf->cluster_index)) continue;
+					const struct n3ds_coll_cluster *cc = n3ds_coll_cluster_prepare(leaf->cluster_index);
+					if (cc) {
+						if (cc->static_count) {
+							const struct n3ds_coll_entry *e = &n3ds_coll_static_pool[cc->static_start];
+							const struct n3ds_coll_entry *end = e + cc->static_count;
+							for (; e < end; ++e) {
+								if (e->mask & N3DS_COLL_FLAG_SKIP_FEATURES) continue;
+								float reach = e->r + radius;
+								float dx = cx0 - e->cx; if (dx > reach || dx < -reach) continue;
+								float dy = cy0 - e->cy; if (dy > reach || dy < -reach) continue;
+								float dz = cz0 - e->cz; if (dz > reach || dz < -reach) continue;
+								if (dx * dx + dy * dy + dz * dz >= reach * reach) continue;
+								if (e->object_index == ignore_object_index) continue;
+								if (multi_cluster) {
+									struct object_datum *cand = object_header_get(e->object_index)->datum;
+									if (cand->object.magic_number == global_object_marker) continue;
+									cand->object.magic_number = global_object_marker;
+								}
+								object_get_features_in_sphere(flags, e->object_index, center, radius, height, width, ignore_object_index, features);
+							}
+						}
+						if (cc->dyn_count) {
+							const struct n3ds_coll_entry *e = &n3ds_coll_dyn_pool[cc->dyn_start];
+							const struct n3ds_coll_entry *end = e + cc->dyn_count;
+							for (; e < end; ++e) {
+								unsigned int m = e->mask;
+								if (!(m & N3DS_COLL_FLAG_HAS_SIBLING)) {
+									if ((m & (N3DS_COLL_FLAG_SKIP_FEATURES | N3DS_COLL_FLAG_INVISIBLE)) || e->object_index == ignore_object_index) continue;
+									float reach = e->r + radius;
+									float dx = cx0 - e->cx; if (dx > reach || dx < -reach) continue;
+									float dy = cy0 - e->cy; if (dy > reach || dy < -reach) continue;
+									float dz = cz0 - e->cz; if (dz > reach || dz < -reach) continue;
+									if (dx * dx + dy * dy + dz * dz >= reach * reach) continue;
+								}
+								if (multi_cluster) {
+									struct object_datum *cand = object_header_get(e->object_index)->datum;
+									if (cand->object.magic_number == global_object_marker) continue;
+									cand->object.magic_number = global_object_marker;
+								}
+								object_get_features_in_sphere(flags, e->object_index, center, radius, height, width, ignore_object_index, features);
+							}
+						}
+						continue;
+					}
+					long reference_index;
+					long object_index;
+					for (object_index = cluster_get_first_collideable_object(&reference_index, leaf->cluster_index);
+						object_index != NONE;
+						object_index = reference_list_get_next_datum_index(collideable_object_cluster_partition.data_reference_data,&reference_index))
+					{
+						struct object_datum *candidate=object_header_get(object_index)->datum;
+						if(candidate->object.magic_number==global_object_marker)continue;
+						candidate->object.magic_number=global_object_marker;
+						if(candidate->object.next_object_index==NONE &&
+						   (object_index==ignore_object_index ||
+						    TEST_FLAG(candidate->object.flags,_object_invisible_bit) ||
+						    TEST_FLAG(candidate->object.flags,_object_no_collisions_bit) ||
+						    (TEST_FLAG(candidate->object.damage_flags,_object_dead_bit) && candidate->object.type==_object_type_biped) ||
+						    !point_in_sphere(center,&candidate->object.bounding_sphere_center,
+						                     candidate->object.bounding_sphere_radius+radius)))
+							continue;
+						object_get_features_in_sphere(flags, object_index, center, radius, height, width, ignore_object_index, features);
+					}
+				}
+			}
+#else
 			for (leaf_reference_index = 0;
 				leaf_reference_index < result.leaf_count;
 				leaf_reference_index++)
@@ -911,36 +1058,8 @@ boolean collision_get_features_in_sphere(
 						object_index != NONE;
 						object_index = reference_list_get_next_datum_index(collideable_object_cluster_partition.data_reference_data,&reference_index))
 					{
-#ifdef HALO_N3DS
-                        /* Halo64 b629d0a's common-miss pretest: reuse the datum
-                         * for marking and reject before entering the recursive
-                         * feature collector. A sibling list must still be visited.
-                         * Parent bounds enclose children in the original collector. */
-                        struct object_datum *candidate=object_header_get(object_index)->datum;
-                        if(candidate->object.magic_number==global_object_marker)continue;
-                        candidate->object.magic_number=global_object_marker;
-                        if(candidate->object.next_object_index==NONE &&
-                           (object_index==ignore_object_index ||
-                            TEST_FLAG(candidate->object.flags,_object_invisible_bit) ||
-                            TEST_FLAG(candidate->object.flags,_object_no_collisions_bit) ||
-                            (TEST_FLAG(candidate->object.damage_flags,_object_dead_bit) && candidate->object.type==_object_type_biped) ||
-                            !point_in_sphere(center,&candidate->object.bounding_sphere_center,
-                                             candidate->object.bounding_sphere_radius+radius))) {
-#ifdef HALO_N3DS_COLLISION_PREFILTER_VERIFY
-                            struct collision_feature_list before=*features;
-                            object_get_features_in_sphere(flags,object_index,center,radius,height,width,ignore_object_index,features);
-                            if(csmemcmp(&before,features,sizeof(before))) {
-                                extern void n3ds_log(const char *);
-                                n3ds_log("RESULT: FAIL collision prefilter changed features");
-                            }
-#endif
-                            continue;
-                        }
-                        {
-#else
 						if (object_mark_function(object_index))
 						{
-#endif
 							object_get_features_in_sphere(
 								flags,
 								object_index,
@@ -954,6 +1073,7 @@ boolean collision_get_features_in_sphere(
 					}
 				}
 			}
+#endif
 			object_marker_end();
 			structure_cluster_marker_end();
 		}

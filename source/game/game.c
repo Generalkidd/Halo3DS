@@ -486,7 +486,9 @@ void game_tick(
 	extern int n3ds_network_coop_active(void);
 	extern void n3ds_main_coop_before_tick(void), n3ds_main_coop_after_tick(void);
 	extern void director_update(real), observer_update(real);
+	extern unsigned int n3ds_collision_dyn_epoch;
 	boolean native_coop = n3ds_network_coop_active();
+	++n3ds_collision_dyn_epoch;
 	if(native_coop) n3ds_main_coop_before_tick();
 #endif
     NATIVE_GAME_BEGIN();

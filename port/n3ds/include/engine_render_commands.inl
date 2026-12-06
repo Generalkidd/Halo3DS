@@ -17,6 +17,7 @@ static struct native_render_command_queue {
     unsigned int drains[N3DS_RENDER_FENCE_COUNT];
     unsigned long long ticks[N3DS_RENDER_FENCE_COUNT];
 } render_commands;
+volatile int n3ds_render_commands_busy;
 
 #ifdef HALO_N3DS_RENDER_WORKER
 #ifndef HALO_N3DS_RENDER_COMMANDS
@@ -98,6 +99,7 @@ void n3ds_render_commands_wait(void)
     render_command_account(N3DS_RENDER_FENCE_HANDOFF,render_worker_job.bytes,render_worker_job.count,render_worker_job.ticks);
     render_worker_spare=render_worker_job.data;render_worker_spare_capacity=render_worker_job.capacity;
     render_worker_job.data=NULL;render_worker_pending=0;
+    if(!render_commands.count) n3ds_render_commands_busy=0;
     if(!render_worker_job.result) {n3ds_log("RENDER COMMAND FATAL: worker command failed");abort();}
 #endif
 }
@@ -127,7 +129,7 @@ int n3ds_render_commands_submit(void)
     render_worker_job.data=render_commands.data;render_worker_job.bytes=render_commands.used;
     render_worker_job.count=render_commands.count;render_worker_job.capacity=render_commands.capacity;
     render_commands.data=render_worker_spare;render_worker_spare=NULL;render_worker_spare_capacity=0;
-    render_commands.used=render_commands.count=0;render_worker_pending=1;
+    render_commands.used=render_commands.count=0;render_worker_pending=1;n3ds_render_commands_busy=1;
     __sync_synchronize();LightEvent_Signal(&render_worker_wake);return 1;
 #else
     return 0;
@@ -156,13 +158,18 @@ int n3ds_render_commands_replaying(void)
 void n3ds_render_commands_kick(void)
 {
 #ifdef HALO_N3DS_RENDER_WORKER
-    if(n3ds_render_commands_recording() && render_commands.count>=32)n3ds_render_commands_submit();
+    if(n3ds_render_commands_recording() && render_commands.count>=12)n3ds_render_commands_submit();
 #endif
 }
 
 /* Kevin Boggs: n3ds_render_commands_flush */
 void n3ds_render_commands_flush(enum n3ds_render_fence reason)
 {
+#ifdef HALO_N3DS_RENDER_WORKER
+    if(!render_commands.count && !render_worker_pending)return;
+#else
+    if(!render_commands.count)return;
+#endif
     if(render_command_on_worker() || render_commands.replaying)return;
     n3ds_render_commands_wait();
     if(!render_commands.count)return;
@@ -175,6 +182,7 @@ void n3ds_render_commands_flush(enum n3ds_render_fence reason)
     render_commands.replaying=0;
     render_command_account(reason,render_commands.used,render_commands.count,svcGetSystemTick()-before);
     render_commands.used=render_commands.count=0;
+    n3ds_render_commands_busy=0;
 }
 
 /* Kevin Boggs: n3ds_render_command_allocate */
@@ -197,7 +205,7 @@ void *n3ds_render_command_allocate(n3ds_render_command_function execute,unsigned
     if(size>render_commands.capacity-render_commands.used)n3ds_render_commands_flush(N3DS_RENDER_FENCE_CAPACITY);
     struct native_render_command_header *command=(void *)(render_commands.data+render_commands.used);
     *command=(struct native_render_command_header){execute,size};
-    render_commands.used+=size;++render_commands.count;
+    render_commands.used+=size;++render_commands.count;n3ds_render_commands_busy=1;
     return command+1;
 }
 
@@ -231,6 +239,7 @@ void n3ds_render_commands_release(void)
     free(render_commands.data);render_commands.data=NULL;
     render_commands.used=render_commands.count=render_commands.capacity=0;
     render_commands.allocation_attempted=render_commands.active=0;
+    n3ds_render_commands_busy=0;
 }
 
 /* Kevin Boggs: n3ds_render_commands_report */

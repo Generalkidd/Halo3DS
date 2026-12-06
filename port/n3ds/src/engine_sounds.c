@@ -95,6 +95,7 @@ void sound_cache_flush(void)
 void n3ds_engine_sounds_unload(void)
 {
     sound_cache_flush();
+    n3ds_sound_read_shutdown();
     /* The sound device must stop/release voices before their tag memory dies. */
     assert(!used_slots && !used_bytes);
 }
@@ -144,7 +145,9 @@ static boolean load(struct sound_entry *entry)
         release(oldest);
     }
     const char *path=n3ds_engine_sound_read_path();
-    if(path && n3ds_sound_read_begin(path,data,entry->sound->samples.file_offset,size)) {
+    unsigned long offset=entry->sound->samples.file_offset;
+    if(path && !(n3ds_pc_tags_loaded() && offset>=0x40000000UL) &&
+       n3ds_sound_read_begin(path,data,offset,size)) {
         pending=entry;pending_data=data;entry->bytes=size;used_bytes+=size;return FALSE;
     }
     if (!n3ds_engine_cache_read(entry->sound->samples.file_offset,size,data)) { free(data); release(entry); return FALSE; }

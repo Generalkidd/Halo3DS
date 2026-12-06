@@ -462,7 +462,9 @@ void n3ds_engine_bsp_draw(const struct shader *shader,short bitmap_index,
         }
         entry->material_shader=shader;
     }
-    if(entry->emission_allowed && entry->emission_bitmap && (entry->plasma?n3ds_engine_bitmap_bind_plasma:n3ds_engine_bitmap_bind_sampler)(2,entry->emission_bitmap,
+    extern int n3ds_input_platform_original_model(void);
+    int original_model=n3ds_input_platform_original_model();
+    if(!original_model && entry->emission_allowed && entry->emission_bitmap && (entry->plasma?n3ds_engine_bitmap_bind_plasma:n3ds_engine_bitmap_bind_sampler)(2,entry->emission_bitmap,
         environment->emission_flags&1?NATIVE_SAMPLER_MAG_POINT|NATIVE_SAMPLER_MIN_POINT:0)) {
         if(!entry->emission_ready || (entry->emission_animated && entry->emission_time!=global_frame_parameters.game_time_sec)) {
             entry->emission_time=global_frame_parameters.game_time_sec;++bsp_emission_updates;
@@ -493,7 +495,7 @@ void n3ds_engine_bsp_draw(const struct shader *shader,short bitmap_index,
     }
     /* Preserve authored detail where its third sampler is already used.
      * A bump map marked as a specular mask is not a normal map. */
-    if(lightmap && environment->detail_map.index==NONE && environment->bump_map.index!=NONE && !(environment->flags&2) &&
+    if(!original_model && lightmap && environment->detail_map.index==NONE && environment->bump_map.index!=NONE && !(environment->flags&2) &&
        isfinite(environment->runtime_bump_scale[0]) && isfinite(environment->runtime_bump_scale[1]) &&
        isfinite(environment->material_color[0]) && isfinite(environment->material_color[1]) && isfinite(environment->material_color[2])) {
         environment_bump_prepare(entry,source,lightmap_source);
@@ -503,7 +505,7 @@ void n3ds_engine_bsp_draw(const struct shader *shader,short bitmap_index,
         }
     }
     int detail=0;
-    if(environment->detail_map.index!=NONE && environment->detail_function>=0 && environment->detail_function<=2 &&
+    if(!original_model && environment->detail_map.index!=NONE && environment->detail_function>=0 && environment->detail_function<=2 &&
        isfinite(environment->detail_scale) && rasterizer_set_texture_bitmap_data(2,entry->bitmap_metadata[2]))
         detail=environment->detail_function==2?3:environment->detail_function==0?2:1;
     if(detail && (entry->detail_shader!=shader || entry->detail_bitmap_index!=bitmap_index || !entry->detail_scale_valid)) {

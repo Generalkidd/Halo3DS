@@ -71,6 +71,14 @@ OBJECTS.C
 
 #define OBJECT_FRAME_INDEX_GET(object_index) ((object_index) + game_time_get())
 
+#ifdef HALO_N3DS
+/* Kevin Boggs: n3ds_collision_static_epoch */
+extern unsigned int n3ds_collision_static_epoch;
+extern unsigned int n3ds_collision_dyn_topo_epoch;
+extern unsigned int n3ds_collision_dyn_epoch;
+static int n3ds_in_object_translate = 0;
+#endif
+
 /* ---------- structures */
 
 struct object_globals
@@ -1019,6 +1027,11 @@ void objects_initialize_for_new_map(
 
 	cluster_partition_make_valid(&collideable_object_cluster_partition);
 	cluster_partition_make_valid(&noncollideable_object_cluster_partition);
+#ifdef HALO_N3DS
+	++n3ds_collision_static_epoch;
+	++n3ds_collision_dyn_topo_epoch;
+	++n3ds_collision_dyn_epoch;
+#endif
 	memset(object_globals->last_active_cluster_bits, 0, sizeof(object_globals->last_active_cluster_bits));
 	memset(object_globals->active_cluster_bits, 0, sizeof(object_globals->active_cluster_bits));
 	object_globals->pvs_activation_type = 0;
@@ -1063,6 +1076,11 @@ void objects_dispose_from_old_map(
 
 	cluster_partition_make_invalid(&collideable_object_cluster_partition);
 	cluster_partition_make_invalid(&noncollideable_object_cluster_partition);
+#ifdef HALO_N3DS
+	++n3ds_collision_static_epoch;
+	++n3ds_collision_dyn_topo_epoch;
+	++n3ds_collision_dyn_epoch;
+#endif
 
 	return;
 }
@@ -1205,6 +1223,13 @@ void object_disconnect_from_map(
 			),
 			object_index,
 			&object->object.first_cluster_reference_index);
+#ifdef HALO_N3DS
+		if (!n3ds_in_object_translate && TEST_FLAG(object->object.flags, _object_has_collision_model_bit))
+		{
+			if (object->object.type == _object_type_scenery) ++n3ds_collision_static_epoch;
+			else ++n3ds_collision_dyn_topo_epoch;
+		}
+#endif
 
 		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
 		{
@@ -1798,6 +1823,13 @@ void object_reconnect_to_map(
 			&object->object.bounding_sphere_center,
 			object->object.bounding_sphere_radius,
 			&object->object.location);
+#ifdef HALO_N3DS
+		if (!n3ds_in_object_translate && TEST_FLAG(object->object.flags, _object_has_collision_model_bit))
+		{
+			if (object->object.type == _object_type_scenery) ++n3ds_collision_static_epoch;
+			else ++n3ds_collision_dyn_topo_epoch;
+		}
+#endif
 
 		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
 		{
@@ -2343,6 +2375,16 @@ if (!valid_real_matrix4x3(matrix)) \
 #ifdef HALO_N3DS
 #include "engine_object_reuse.inl"
 #include "engine_float_phase.h"
+static long og_node_valid_id[MAXIMUM_OBJECTS_PER_MAP];
+static unsigned int og_node_valid_gen;
+static long og_skipped_parent_id = NONE;
+/* Kevin Boggs: n3ds_og_object_cache_reset */
+void n3ds_og_object_cache_reset(void)
+{
+    csmemset(og_node_valid_id, 0, sizeof(og_node_valid_id));
+    og_node_valid_gen = 0;
+    og_skipped_parent_id = NONE;
+}
 #endif
 void object_compute_node_matrices(
 	long object_index)
@@ -2552,12 +2594,21 @@ void object_compute_node_matrices(
 		node_count = 1;
 		unknown_var = 0;
 		node_stack[0] = 0;
+#ifdef HALO_N3DS
+		const struct model_node *nodes_base = (!model->nodes.definition && model->nodes.address)
+			? (const struct model_node *)model->nodes.address : NULL;
+#endif
 
 		while (TRUE)
 		{
 			short node_stack_index = node_stack[node_index++];
 			short next_sibling_node_index;
+#ifdef HALO_N3DS
+			struct model_node const *node = nodes_base ? (nodes_base + node_stack_index)
+				: TAG_BLOCK_GET_ELEMENT(&model->nodes, node_stack_index, struct model_node);
+#else
 			struct model_node *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_stack_index, struct model_node);
+#endif
 			
 			if (node_stack_index==0)
 			{
@@ -2565,7 +2616,9 @@ void object_compute_node_matrices(
 				
 				if (!world_relative)
 				{
+#ifndef HALO_N3DS
 					matrix4x3_translation(&object_translation_matrix, &object->object.position);
+#endif
 					matrix4x3_rotation_from_vectors(&object_rotation_matrix, &object->object.forward, &object->object.up);
 
 					if (TEST_FLAG(object->object.flags, _object_mirrored_bit))
@@ -2583,12 +2636,20 @@ void object_compute_node_matrices(
 						matrix4x3_multiply(&object_rotation_matrix, &center_matrix, &object_rotation_matrix);
 					}
 
-					matrix4x3_translation(&offset_matrix, &object_definition->object.origin_offset);
-					matrix4x3_multiply(&object_rotation_matrix, &offset_matrix, &object_rotation_matrix);
+					if (object_definition->object.origin_offset.x != 0.f ||
+						object_definition->object.origin_offset.y != 0.f ||
+						object_definition->object.origin_offset.z != 0.f)
+					{
+						matrix4x3_translation(&offset_matrix, &object_definition->object.origin_offset);
+						matrix4x3_multiply(&object_rotation_matrix, &offset_matrix, &object_rotation_matrix);
+					}
 
 					if (object_node_matrix)
 					{
 						real_matrix4x3 const *validated_parent_node_matrix;
+#ifdef HALO_N3DS
+						matrix4x3_translation(&object_translation_matrix, &object->object.position);
+#endif
 
 						if (object_node_matrix->scale!=1.f)
 						{
@@ -2633,8 +2694,15 @@ void object_compute_node_matrices(
 					}
 					else
 					{
+#ifdef HALO_N3DS
+						object_rotation_matrix.position.x += object->object.position.x;
+						object_rotation_matrix.position.y += object->object.position.y;
+						object_rotation_matrix.position.z += object->object.position.z;
+						matrix4x3_multiply(&object_rotation_matrix, &node_matrix, &object_nodes[node_stack_index]);
+#else
 						matrix4x3_multiply(&object_translation_matrix, &object_rotation_matrix, &object_nodes[node_stack_index]);
 						matrix4x3_multiply(&object_nodes[node_stack_index], &node_matrix, &object_nodes[node_stack_index]);
+#endif
 					}
 				}
 				else
@@ -2748,13 +2816,48 @@ void object_compute_node_matrices(
 			else
 			{
 				real_orientation *orientation = &node_orientations[node_stack_index];
-
-				matrix4x3_from_orientation(&object_nodes[node_stack_index], orientation);
 				match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2929, node->parent_node_index!=NONE);
+#ifdef HALO_N3DS
+				{
+					const real_matrix4x3 *p = &object_nodes[node->parent_node_index];
+					real_matrix4x3 *out = &object_nodes[node_stack_index];
+					real qi = orientation->rotation.v.i, qj = orientation->rotation.v.j;
+					real qk = orientation->rotation.v.k, qw = orientation->rotation.w;
+					real q2 = qi * qi + qj * qj + qk * qk + qw * qw;
+					real sc = q2 != 0.f ? 2.f / q2 : 0.f;
+					real x = sc * qi, y = sc * qj, z = sc * qk;
+					real wx = qw * x, wy = qw * y, wz = qw * z;
+					real xx = qi * x, xy = qi * y, xz = qi * z;
+					real yy = qj * y, yz = qj * z, zz = qk * z;
+					real bf0 = 1.f - (yy + zz), bf1 = xy - wz, bf2 = xz + wy;
+					real bl0 = xy + wz, bl1 = 1.f - (xx + zz), bl2 = yz - wx;
+					real bu0 = xz - wy, bu1 = yz + wx, bu2 = 1.f - (xx + yy);
+					real af0 = p->forward.i, af1 = p->forward.j, af2 = p->forward.k;
+					real al0 = p->left.i, al1 = p->left.j, al2 = p->left.k;
+					real au0 = p->up.i, au1 = p->up.j, au2 = p->up.k;
+					real ps = p->scale;
+					real tx = orientation->translation.x, ty = orientation->translation.y, tz = orientation->translation.z;
+					out->scale = ps * orientation->scale;
+					out->forward.i = bf0 * af0 + bf1 * al0 + bf2 * au0;
+					out->forward.j = bf0 * af1 + bf1 * al1 + bf2 * au1;
+					out->forward.k = bf0 * af2 + bf1 * al2 + bf2 * au2;
+					out->left.i    = bl0 * af0 + bl1 * al0 + bl2 * au0;
+					out->left.j    = bl0 * af1 + bl1 * al1 + bl2 * au1;
+					out->left.k    = bl0 * af2 + bl1 * al2 + bl2 * au2;
+					out->up.i      = bu0 * af0 + bu1 * al0 + bu2 * au0;
+					out->up.j      = bu0 * af1 + bu1 * al1 + bu2 * au1;
+					out->up.k      = bu0 * af2 + bu1 * al2 + bu2 * au2;
+					out->position.x = (tx * af0 + ty * al0 + tz * au0) * ps + p->position.x;
+					out->position.y = (tx * af1 + ty * al1 + tz * au1) * ps + p->position.y;
+					out->position.z = (tx * af2 + ty * al2 + tz * au2) * ps + p->position.z;
+				}
+#else
+				matrix4x3_from_orientation(&object_nodes[node_stack_index], orientation);
 				matrix4x3_multiply(
 					&object_nodes[node->parent_node_index],
 					&object_nodes[node_stack_index],
 					&object_nodes[node_stack_index]);
+#endif
 			}
 
 #ifndef HALO_N3DS_STRIP_DIAGNOSTICS
@@ -2796,13 +2899,41 @@ void object_compute_node_matrices(
 		object_nodes[0].position = object->object.position;
 	}
 
+#ifdef HALO_N3DS
+	{
+		real bx = object_definition->object.bounding_offset.x;
+		real by = object_definition->object.bounding_offset.y;
+		real bz = object_definition->object.bounding_offset.z;
+		if (bx == 0.f && by == 0.f && bz == 0.f)
+		{
+			object->object.bounding_sphere_center = object_nodes[0].position;
+		}
+		else
+		{
+			real s = object_nodes[0].scale;
+			if (s != 1.f) { bx *= s; by *= s; bz *= s; }
+			object->object.bounding_sphere_center.x = object_nodes[0].up.i * bz + object_nodes[0].left.i * by + object_nodes[0].forward.i * bx + object_nodes[0].position.x;
+			object->object.bounding_sphere_center.y = object_nodes[0].up.j * bz + object_nodes[0].left.j * by + object_nodes[0].forward.j * bx + object_nodes[0].position.y;
+			object->object.bounding_sphere_center.z = object_nodes[0].up.k * bz + object_nodes[0].left.k * by + object_nodes[0].forward.k * bx + object_nodes[0].position.z;
+		}
+	}
+#else
 	matrix4x3_transform_point(object_nodes, &object_definition->object.bounding_offset, &object->object.bounding_sphere_center);
+#endif
 	object->object.bounding_sphere_radius = object_definition->object.bounding_radius;
 	
 	if (object->object.scale > 0.f)
 	{
 		object->object.bounding_sphere_radius *= object->object.scale;
 	}
+#ifdef HALO_N3DS
+	if (object->object.parent_object_index == NONE &&
+		TEST_FLAG(object->object.flags, _object_has_collision_model_bit))
+	{
+		if (object->object.type == _object_type_scenery) ++n3ds_collision_static_epoch;
+		else ++n3ds_collision_dyn_epoch;
+	}
+#endif
 
 	return;
 }
@@ -3264,9 +3395,39 @@ void object_translate(
 		562, 
 		new_position);
 
+#ifdef HALO_N3DS
+	{
+		int track_coll = (object->object.parent_object_index == NONE &&
+			TEST_FLAG(object->object.flags, _object_has_collision_model_bit) &&
+			object->object.type != _object_type_scenery);
+		long old_c0 = NONE, old_c1 = NONE;
+		if (track_coll)
+		{
+			long ref;
+			old_c0 = cluster_partition_get_first_cluster(&collideable_object_cluster_partition, &ref, object->object.first_cluster_reference_index);
+			if (old_c0 != NONE) old_c1 = cluster_partition_get_next_cluster(&collideable_object_cluster_partition, &ref);
+			n3ds_in_object_translate = 1;
+		}
+		object_disconnect_from_map(object_index);
+		object->object.position = *new_position;
+		object_reconnect_to_map(object_index, new_location);
+		if (track_coll)
+		{
+			long ref, new_c0, new_c1 = NONE;
+			n3ds_in_object_translate = 0;
+			new_c0 = cluster_partition_get_first_cluster(&collideable_object_cluster_partition, &ref, object->object.first_cluster_reference_index);
+			if (new_c0 != NONE) new_c1 = cluster_partition_get_next_cluster(&collideable_object_cluster_partition, &ref);
+			if (old_c0 != NONE && old_c1 == NONE && new_c0 == old_c0 && new_c1 == NONE)
+				++n3ds_collision_dyn_epoch;
+			else
+				++n3ds_collision_dyn_topo_epoch;
+		}
+	}
+#else
 	object_disconnect_from_map(object_index);
 	object->object.position = *new_position;
 	object_reconnect_to_map(object_index, new_location);
+#endif
 
 	return;
 }
@@ -3417,7 +3578,15 @@ long object_new(
 				object_initialize_vitality(object_index, NULL, NULL);
 				object_compute_node_matrices(object_index);
 				object_reconnect_to_map(object_index, NULL);
-				object_postprocess_node_matrices(object_index);
+		#ifdef HALO_N3DS
+		if (object_definition->object.model.index!=NONE &&
+			object_definition->object.animation_graph.index!=NONE)
+		{
+			object_postprocess_node_matrices(object_index);
+		}
+#else
+		object_postprocess_node_matrices(object_index);
+#endif
 				object_type_export_function_values(object_index);
 				object_compute_function_values(object_index);
 				object_compute_change_colors(object_index);
@@ -3662,6 +3831,55 @@ static boolean object_update(
 		}
 
 		NATIVE_OBJECT_START();
+#ifdef HALO_N3DS
+		extern int n3ds_input_platform_original_model(void);
+		extern int n3ds_wireless_active(void);
+		extern int n3ds_network_coop_active(void);
+		extern boolean cinematic_in_progress(void);
+		extern unsigned int n3ds_engine_cache_generation(void);
+		boolean og_original = n3ds_input_platform_original_model() != 0;
+		boolean og_skip_nodes = FALSE;
+		boolean og_skip_funcs = FALSE;
+		boolean og_skip_lights = FALSE;
+		unsigned int og_abs = (unsigned int)DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+		boolean og_has_valid_nodes = FALSE;
+		if (og_original)
+		{
+			unsigned int gen = n3ds_engine_cache_generation();
+			if (og_node_valid_gen != gen)
+			{
+				csmemset(og_node_valid_id, 0, sizeof(og_node_valid_id));
+				og_node_valid_gen = gen;
+			}
+			og_has_valid_nodes = (og_abs < MAXIMUM_OBJECTS_PER_MAP && og_node_valid_id[og_abs] == object_index);
+			if (og_has_valid_nodes)
+			{
+				unsigned long og_phase = (unsigned long)(game_time_get() + og_abs);
+				if ((object->object.type == _object_type_scenery ||
+					 object->object.type == _object_type_sound_scenery) &&
+					object->object.parent_object_index == NONE &&
+					object->object.first_child_object_index == NONE &&
+					(og_phase & 3) != 0)
+				{
+					return result;
+				}
+				if (object->object.type == _object_type_biped &&
+					object->object.parent_object_index == NONE &&
+					object->object.first_child_object_index == NONE &&
+					TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
+					TEST_FLAG(object->object.flags, _object_at_rest_bit) &&
+					object->object.idle_ticks > 15 &&
+					game_connection() == _game_connection_local &&
+					!n3ds_wireless_active() && !n3ds_network_coop_active() &&
+					!cinematic_in_progress() &&
+					(og_phase & 1) != 0)
+				{
+					++object->object.idle_ticks;
+					return result;
+				}
+			}
+		}
+#endif
 		object_type_update(object_index);
         NATIVE_OBJECT_TYPE();
 		if (object_definition->object.collision_model.index!=NONE)
@@ -3672,17 +3890,112 @@ static boolean object_update(
 		object_type_export_function_values(object_index);
         NATIVE_OBJECT_STAGE(1);
 
+#ifdef HALO_N3DS
+		if (og_original && og_has_valid_nodes)
+		{
+			unsigned long og_phase = (unsigned long)(game_time_get() + og_abs);
+			boolean og_is_player = (TEST_FLAG(_object_mask_unit, object->object.type) &&
+				((struct unit_datum *)object)->unit.player_index != NONE);
+			boolean og_offline = (game_connection() == _game_connection_local &&
+				!n3ds_wireless_active() && !n3ds_network_coop_active() && !cinematic_in_progress());
+			if (object->object.type == _object_type_scenery ||
+				object->object.type == _object_type_sound_scenery ||
+				object->object.type == _object_type_garbage ||
+				((object->object.type == _object_type_weapon || object->object.type == _object_type_equipment) &&
+				 object->object.parent_object_index == NONE &&
+				 TEST_FLAG(object->object.flags, _object_at_rest_bit)))
+			{
+				if ((og_phase & 3) != 0)
+				{
+					og_skip_nodes = TRUE;
+					og_skip_funcs = TRUE;
+					og_skip_lights = TRUE;
+				}
+			}
+			else if (og_offline &&
+				object->object.parent_object_index != NONE &&
+				object->object.parent_object_index == og_skipped_parent_id)
+			{
+				og_skip_nodes = TRUE;
+				og_skip_funcs = TRUE;
+				og_skip_lights = TRUE;
+			}
+			else if (og_offline &&
+				object->object.type == _object_type_biped &&
+				!og_is_player &&
+				object->object.parent_object_index == NONE &&
+				((struct unit_datum *)object)->unit.actor_index != NONE)
+			{
+				if (TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
+					TEST_FLAG(object->object.flags, _object_at_rest_bit))
+				{
+					if ((og_phase & 3) != 0)
+					{
+						og_skip_nodes = TRUE;
+						og_skip_funcs = TRUE;
+						og_skip_lights = TRUE;
+					}
+				}
+				else
+				{
+					unsigned long mask = 1;
+					long p0 = local_player_get_player_index(0);
+					if (p0 != NONE)
+					{
+						long u0 = player_get(p0)->unit_index;
+						if (u0 != NONE)
+						{
+							struct object_datum *po = object_get(u0);
+							if (distance_squared3d(&po->object.position, &object->object.position) > 22.f * 22.f)
+								mask = 3;
+						}
+					}
+					if ((og_phase & mask) != 0)
+					{
+						og_skip_nodes = TRUE;
+						og_skip_funcs = TRUE;
+					}
+				}
+			}
+			if (!og_is_player && object->object.type != _object_type_projectile && (og_phase & 3) != 0)
+			{
+				og_skip_lights = TRUE;
+			}
+		}
+		if (!og_skip_nodes && !TEST_FLAG(object->object.flags, _object_do_not_recompute_node_matrices_bit))
+		{
+			object_compute_node_matrices(object_index);
+			if (og_original && og_abs < MAXIMUM_OBJECTS_PER_MAP)
+			{
+				og_node_valid_id[og_abs] = object_index;
+			}
+		}
+#else
 		if (!TEST_FLAG(object->object.flags, _object_do_not_recompute_node_matrices_bit))
 		{
 			object_compute_node_matrices(object_index);
 		}
+#endif
 
         NATIVE_OBJECT_STAGE(2);
+#ifdef HALO_N3DS
+		if (!og_skip_funcs)
+		{
+			if (object_definition->object.functions.count > 0)
+				object_compute_function_values(object_index);
+			if (TEST_FLAG(object_definition->object.runtime_flags, _object_runtime_scaled_change_colors_bit))
+				object_compute_change_colors(object_index);
+		}
+#else
 		object_compute_function_values(object_index);
 		object_compute_change_colors(object_index);
+#endif
         NATIVE_OBJECT_STAGE(4);
 
 		if (
+#ifdef HALO_N3DS
+			!og_skip_lights &&
+#endif
 			TEST_FLAG(object->object.flags, _object_dynamic_lighting_recompute_bit) &&
 			(
 				!TEST_FLAG(object->object.flags, _object_invisible_bit) ||
@@ -3697,7 +4010,14 @@ static boolean object_update(
 		// Update children (if we have any)
 		if (object->object.first_child_object_index!=NONE)
 		{
+#ifdef HALO_N3DS
+			long og_prev_skipped = og_skipped_parent_id;
+			if (og_original && og_skip_nodes) og_skipped_parent_id = object_index;
 			object_update(object->object.first_child_object_index);
+			og_skipped_parent_id = og_prev_skipped;
+#else
+			object_update(object->object.first_child_object_index);
+#endif
 		}
 
 		if (object->object.parent_object_index!=NONE)
@@ -3708,7 +4028,16 @@ static boolean object_update(
 			}
 		}
 
+#ifdef HALO_N3DS
+		if (!og_skip_nodes &&
+			object_definition->object.model.index!=NONE &&
+			object_definition->object.animation_graph.index!=NONE)
+		{
+			object_postprocess_node_matrices(object_index);
+		}
+#else
 		object_postprocess_node_matrices(object_index);
+#endif
 	}
 
 	return result;
@@ -4881,17 +5210,28 @@ static void object_compute_function_values(
 
 	struct object_datum *object = object_get(object_index);
 	struct object_definition *object_definition = object_definition_get(object->definition_index);
+	short func_count = (short)object_definition->object.functions.count;
+	if (func_count <= 0) return;
 	real huh = (57 * DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) + game_time_get()) * 0.033333335f;
+#ifdef HALO_N3DS
+	const struct object_function_definition *funcs_base = (!object_definition->object.functions.definition && object_definition->object.functions.address)
+		? (const struct object_function_definition *)object_definition->object.functions.address : NULL;
+#endif
 
-	for (function_index = 0; function_index<object_definition->object.functions.count; ++function_index)
+	for (function_index = 0; function_index<func_count; ++function_index)
 	{
 		real value;
 		real output;
 
+#ifdef HALO_N3DS
+		struct object_function_definition const *function = funcs_base ? (funcs_base + function_index)
+			: TAG_BLOCK_GET_ELEMENT(&object_definition->object.functions, function_index, struct object_function_definition);
+#else
 		struct object_function_definition* function = TAG_BLOCK_GET_ELEMENT(
 			&object_definition->object.functions,
 			function_index,
 			struct object_function_definition);
+#endif
 		boolean function_is_active = TRUE;
 		real period = function->runtime_one_over_period;
 
@@ -4904,7 +5244,8 @@ static void object_compute_function_values(
 			}
 		}
 
-		value = periodic_function_evaluate(function->function_type, huh*period);
+		value = function->function_type == 0
+			? 1.0f : periodic_function_evaluate(function->function_type, huh*period);
 
 		if (function->scale_function_by_function_index)
 		{
@@ -4953,7 +5294,9 @@ static void object_compute_function_values(
 			value*= OBJECT_INCOMING_FUNCTION_GET_VALUE(object, function->scale_result_by_function_index);
 		}
 
-		output = transition_function_evaluate(function->map_result_to_transition_function, value);
+		output = function->map_result_to_transition_function == _transition_function_linear
+			? PIN(value, 0.0f, 1.0f)
+			: transition_function_evaluate(function->map_result_to_transition_function, value);
 
 		if (function->scale_by>0.f)
 		{

@@ -318,6 +318,7 @@ static struct n3ds_physics_schedule n3ds_vehicle_clocks[64];
 extern void n3ds_vehicle_physics_set_step(real step);
 extern int n3ds_wireless_active(void);
 extern int n3ds_network_coop_active(void);
+extern int n3ds_input_platform_original_model(void);
 /* Kevin Boggs: n3ds_vehicle_physics_reset */
 void n3ds_vehicle_physics_reset(void)
 {
@@ -2649,8 +2650,31 @@ boolean vehicle_update(
 		_collision_user_vehicles;
 
 #ifdef HALO_N3DS_PHYSICS_15HZ
-    /* Vehicles retain the original 30 Hz integration, including offline ground vehicles. */
+    /* New 3DS and all player-occupied or flying vehicles retain 30 Hz integration.
+     * Original 3DS offline non-cinematic unoccupied/AI ground vehicles step at 15 Hz. */
     int reduced = 0;
+    if (n3ds_input_platform_original_model() &&
+        game_connection() == _game_connection_local &&
+        !n3ds_wireless_active() && !n3ds_network_coop_active() &&
+        !cinematic_in_progress() &&
+        vehicle->unit.player_index == NONE &&
+        vehicle->vehicle.on_ground_ticks > 2 &&
+        (definition->vehicle_type == _vehicle_type_human_tank ||
+         definition->vehicle_type == _vehicle_type_human_jeep ||
+         definition->vehicle_type == _vehicle_type_alien_scout))
+    {
+        int has_player = 0;
+        for (long child = vehicle->object.first_child_object_index; child != NONE; child = object_get(child)->object.next_object_index)
+        {
+            struct object_datum *co = object_get(child);
+            if (TEST_FLAG(_object_mask_unit, co->object.type) && ((struct unit_datum *)co)->unit.player_index != NONE)
+            {
+                has_player = 1;
+                break;
+            }
+        }
+        if (!has_player) reduced = 1;
+    }
     int step = n3ds_physics_schedule_step(&n3ds_vehicle_clocks[(unsigned)vehicle_index & 63u],
                                          vehicle_index, game_time_get(), reduced);
 #ifdef HALO_N3DS_PHYSICS_PROFILE

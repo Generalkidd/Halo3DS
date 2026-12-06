@@ -1073,7 +1073,7 @@ void particles_update(
 #ifdef HALO_N3DS
  extern int n3ds_input_platform_original_model(void);
  int native_original=n3ds_input_platform_original_model();
- unsigned int cosmetic_count=0,cosmetic_cap=native_original?32:144;
+ unsigned int cosmetic_count=0,cosmetic_cap=native_original?12:144;
  if(n3ds_controls_performance())cosmetic_cap/=2;
  static unsigned int native_removed,native_updates;
 #endif

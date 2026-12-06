@@ -129,7 +129,7 @@ static struct native_model_view model_view_capture(void)
         .camera_forward=global_window_parameters.camera.forward,
         .fog=global_window_parameters.fog,
         .world_to_view=global_window_parameters.frustum.world_to_view,
-        .reduced_materials=(n3ds_input_platform_original_model() && n3ds_gpu_world_pressure()) || n3ds_controls_performance(),
+        .reduced_materials=n3ds_input_platform_original_model() || n3ds_controls_performance(),
         .cinematic=cinematic_in_progress()
     };
     result.fog.screen=NULL;
@@ -227,7 +227,9 @@ static struct native_model_material model_material(const struct native_model_def
         result.detail_scale[0]=s->detail_scale;result.detail_scale[1]=s->detail_scale*s->detail_v_scale;
         result.detail_function=s->detail_function;result.detail_mask=s->detail_mask;result.detail_after=!!(s->flags&1);
     }
-    if(result.emission!=0xff000000 || result.tint!=0xffffffff || result.reflection || (result.detail && result.detail_mask))
+    extern int n3ds_input_platform_original_model(void);
+    int skip_multi=n3ds_input_platform_original_model() && !first_person_active && result.tint==0xffffffff;
+    if(!skip_multi && (result.emission!=0xff000000 || result.tint!=0xffffffff || result.reflection || (result.detail && result.detail_mask)))
         result.multipurpose=n3ds_engine_bitmap_resource(s->multipurpose_map.index,permutation);
     if(result.detail && result.detail_mask && !result.multipurpose) result.detail=NULL;
     result.alpha_test=!(s->flags&(1<<2));result.translucency=lighting_channel(s->translucency);
@@ -368,6 +370,7 @@ static struct decoded_stream {
     int rigid_node;
     unsigned int gpu_nodes;
     int identity_palette;
+    int split_eligible;
     unsigned int single_influence;
     byte palette[NATIVE_GPU_MODEL_BONES];
     int immutable,format,owns_vertices;
@@ -392,6 +395,7 @@ static void index_cache_flush(void);
 static void merged_models_release(void);
 static void scenery_mesh_release(void);
 static void native_lod_meshes_release(void);
+static void split_meshes_release(void);
 static void pose_release(struct cached_pose *p)
 {
     free(p->posed);free(p->bones);pose_bytes-=p->bytes;memset(p,0,sizeof(*p));
@@ -421,7 +425,7 @@ void n3ds_model_decode_cache_flush(void)
         char message[160];snprintf(message,sizeof(message),"MODEL STREAM CACHE: hits=%u misses=%u bytes=%u",decoded_hits,decoded_misses,decoded_bytes);n3ds_log(message);
     }
     for(unsigned int i=0;i<DECODE_STREAMS;++i) decode_stream_release(decoded_streams+i);
-    scenery_batch_release();merged_models_release();scenery_mesh_release();native_lod_meshes_release();
+    scenery_batch_release();merged_models_release();scenery_mesh_release();native_lod_meshes_release();split_meshes_release();
     decoded_hits=decoded_misses=decoded_next=0;memset(decoded_hints,0,sizeof(decoded_hints));last_decoded=NULL;
     pose_hits=pose_misses=pose_clock=pose_evictions=0;
 }
@@ -442,8 +446,8 @@ static const struct model_vertex_uncompressed *classify_stream(struct decoded_st
 {
     /* Accept only exactly rigid streams, including two weights on one bone.
      * Mutable source changes rebuild both the classification and local stream. */
-    s->rigid_node=-2;s->gpu_nodes=0;s->identity_palette=0;s->single_influence=0;
-    byte remap[64];memset(remap,255,sizeof(remap));int gpu_valid=1;
+    s->rigid_node=-2;s->gpu_nodes=0;s->identity_palette=0;s->split_eligible=0;s->single_influence=0;
+    byte remap[64];memset(remap,255,sizeof(remap));int gpu_valid=1,bones_valid=1;
     for(unsigned int i=0;i<count;++i) {
         const struct model_vertex_uncompressed *v=s->vertices+i;
         for(int axis=0;axis<3;++axis) if(!isfinite(v->position.n[axis]) || !isfinite(v->normal.n[axis])) return NULL;
@@ -458,14 +462,14 @@ static const struct model_vertex_uncompressed *classify_stream(struct decoded_st
         else if(s->rigid_node!=node) s->rigid_node=-1;
         for(int k=0;k<2;++k) if(v->node_weights[k]) {
             int n=v->nodes[k];
-            if(n<0 || n>=64) {gpu_valid=0;continue;}
+            if(n<0 || n>=64) {gpu_valid=0;bones_valid=0;continue;}
             if(remap[n]==255) {
                 if(s->gpu_nodes==NATIVE_GPU_MODEL_BONES) {gpu_valid=0;continue;}
                 remap[n]=s->gpu_nodes;s->palette[s->gpu_nodes++]=n;
             }
         }
     }
-    if(!gpu_valid) s->gpu_nodes=0;
+    if(!gpu_valid) {s->gpu_nodes=0;s->split_eligible=bones_valid;}
     /* A stable identity palette lets neighboring parts share GPU bone rows.
      * High-index bones retain the compact palette (28-register budget). */
     if(gpu_valid && s->rigid_node<0 && s->gpu_nodes) {
@@ -637,7 +641,40 @@ struct model_skin_range {
 static int skin_vertex_range(void *context,unsigned int begin,unsigned int end)
 {
     struct model_skin_range *r=context;
-    for(unsigned int i=begin;i<end;++i) if(!n3ds_model_skin_vertex(r->input+i,r->skin,r->scale,r->output+i)) return 0;
+    const struct rasterizer_model_skinning *skin=r->skin;
+    const real_matrix4x3 *mats=skin->node_matrices;
+    int node_count=skin->node_matrix_count;
+    float su=r->scale->i,sv=r->scale->j;
+    for(unsigned int i=begin;i<end;++i) {
+        const struct model_vertex_uncompressed *v=r->input+i;
+        float w0=v->node_weights[0],w1=v->node_weights[1];
+        if(w1==0.f && w0==1.f) {
+            int n0=v->nodes[0];
+            if(n0<0 || n0>=node_count) return 0;
+            const real_matrix4x3 *m=mats+n0;
+            float s=m->scale;
+            float px=v->position.x,py=v->position.y,pz=v->position.z;
+            float nx=v->normal.i,ny=v->normal.j,nz=v->normal.k;
+            if(s!=1.f) {px*=s;py*=s;pz*=s;nx*=s;ny*=s;nz*=s;}
+            float ox=m->up.i*pz+m->left.i*py+m->forward.i*px+m->position.x;
+            float oy=m->up.j*pz+m->left.j*py+m->forward.j*px+m->position.y;
+            float oz=m->up.k*pz+m->left.k*py+m->forward.k*px+m->position.z;
+            float rnx=m->up.i*nz+m->left.i*ny+m->forward.i*nx;
+            float rny=m->up.j*nz+m->left.j*ny+m->forward.j*nx;
+            float rnz=m->up.k*nz+m->left.k*ny+m->forward.k*nx;
+            if(!isfinite(ox)||!isfinite(oy)||!isfinite(oz)||!isfinite(rnx)||!isfinite(rny)||!isfinite(rnz)) return 0;
+            float len=sqrtf(rnx*rnx+rny*rny+rnz*rnz);
+            float light=.3f;
+            if(len>.00001f) light+=.7f*fabsf((rnx*.3f+rny*.4f+rnz*.8660254f)/len);
+            struct native_render_vertex *out=r->output+i;
+            out->position[0]=ox;out->position[1]=oy;out->position[2]=oz;
+            out->color[0]=light*.72f;out->color[1]=light*.82f;out->color[2]=light*.9f;
+            out->uv[0]=v->texcoord.x*su;out->uv[1]=v->texcoord.y*sv;
+            if(!isfinite(out->uv[0])||!isfinite(out->uv[1])) return 0;
+        } else {
+            if(!n3ds_model_skin_vertex(v,skin,r->scale,r->output+i)) return 0;
+        }
+    }
     return 1;
 }
 static const struct native_render_vertex *skin_stream(const struct model_vertex_uncompressed *v,
@@ -685,7 +722,7 @@ static const struct native_render_vertex *skin_stream(const struct model_vertex_
     }
     p->stamp=pose_clock;p->owner=owner;
     struct model_skin_range range={v,skin,scale,p->posed};
-    if(!n3ds_parallel_range(skin_vertex_range,&range,count,256,2)) return NULL;
+    if(!n3ds_parallel_range(skin_vertex_range,&range,count,64,2)) return NULL;
     memcpy(p->bones,skin->node_matrices,matrices);p->uv_scale=*scale;p->valid=1;
     return p->posed;
 }
@@ -1056,6 +1093,7 @@ void _rasterizer_model_draw(struct shader *shader, short permutation,
 #include "engine_scenery_mesh.inl"
 #include "engine_scenery_batch.inl"
 #include "engine_character_batch.inl"
+#include "engine_model_split.inl"
 /* Kevin Boggs: model_draw_immediate */
 static void model_draw_immediate(struct shader *shader, short permutation,
     const struct triangle_buffer *triangles, long dynamic_triangles, long triangle_count,
@@ -1114,7 +1152,7 @@ static void model_draw_immediate(struct shader *shader, short permutation,
        !depth_only && !parameters.effect.type && dynamic_vertices==NONE && dynamic_triangles==NONE && type==5 && (shader->base.type==6 || shader->base.type==4)) {
         extern int n3ds_input_platform_original_model(void);
         int original=n3ds_input_platform_original_model();
-        unsigned int quality=(parameters.geometry_flags&(1u<<19))?(original?6:4):(original?4:2);
+        unsigned int quality=original?6:((parameters.geometry_flags&(1u<<19))?4:2);
         struct scenery_mesh *s=scenery_mesh_get(data,indices,count,draw_indices,index_count,quality);
         if(s){scenery_saved_triangles+=(index_count-s->index_count)/3;scenery_saved_vertices+=count-s->count;data=s->vertices;count=s->count;draw_indices=s->indices;index_count=s->index_count;}
     }
@@ -1219,6 +1257,19 @@ static void model_draw_immediate(struct shader *shader, short permutation,
         ++counters.parts;counters.triangles+=index_count/3;return;
     }
     struct decoded_stream *rigid=gpu_stream(cached,count,parameters.skinning.node_matrix_count);
+    struct decoded_stream *split_stream=NULL;
+    struct split_gpu_mesh *split_mesh=NULL;
+    if(!rigid && cached && dynamic_vertices==NONE && dynamic_triangles==NONE && scenery_index_key &&
+       (shader->base.type==3 || shader->base.type==4)) {
+        struct decoded_stream *cand=find_decoded_vertices(cached,count);
+        if(cand && cand->immutable && cand->split_eligible) {
+            struct split_gpu_mesh *m=split_mesh_get(cand,scenery_index_key,draw_indices,(unsigned int)index_count);
+            if(m && m->max_bone<(unsigned int)parameters.skinning.node_matrix_count) {
+                split_stream=cand;split_mesh=m;
+            }
+        }
+    }
+    int gpu_ready=rigid!=NULL || split_mesh!=NULL;
 #ifdef HALO_N3DS_RENDERER_TESTS
     static unsigned int material_sequence;
     int sampled=rigid && !(++material_sequence&31);
@@ -1229,10 +1280,34 @@ static void model_draw_immediate(struct shader *shader, short permutation,
     int vertex_diffuse = !!(parameters.geometry_flags & N3DS_GEOMETRY_VERTEX_DIFFUSE) &&
         !parameters.effect.type && !first_person_active;
     if(model_definition) native_material=model_material(model_definition,permutation,
-        rigid && !(parameters.geometry_flags&(1u<<4)) && !vertex_diffuse);
-    if(rigid && !(parameters.geometry_flags&(1u<<4))) {
+        gpu_ready && !(parameters.geometry_flags&(1u<<4)) && !vertex_diffuse);
+    if(gpu_ready && !(parameters.geometry_flags&(1u<<4))) {
         native_material.lighting=&native_lighting;
         native_material.vertex_diffuse = vertex_diffuse;
+    }
+    if(split_mesh) {
+        if(native_material.lighting) native_material.base=n3ds_engine_bitmap_resource(bitmap,permutation);
+        else if(rasterizer_set_texture_direct(0,bitmap,permutation)) native_material.base=n3ds_gpu_texture_bound(0);
+        boolean bound=native_material.base!=NULL;
+        if(material_flags&(1u<<3)) assert(bound);
+        if(!bound) n3ds_gpu_texture_bind(0,NULL);
+        if(!bound) native_material.alpha_test=0;
+        int sky=!!(parameters.geometry_flags&(1u<<4)),decal=!!(material_flags&(1u<<3)),two_sided=!!(material_flags&((1u<<1)|(1u<<5)));
+        if(sky || decal || first_person_active || parameters.effect.type) scenery_batch_flush();
+        const struct native_skin_vertex *sgpu=split_mesh_upload_vertices(split_stream,split_mesh);
+        const unsigned short *sidx=sgpu?split_mesh_upload_indices(split_mesh):NULL;
+        if(sgpu && sidx) {
+            prepare_bone_source();
+            float compact_rows[NATIVE_GPU_MODEL_BONES*12];
+            for(unsigned int c=0;c<split_mesh->chunk_count;++c) {
+                const struct split_gpu_chunk *ch=split_mesh->chunks+c;
+                for(unsigned int n=0;n<ch->bone_count;++n)
+                    memcpy(compact_rows+n*12,prepare_bone_rows(ch->palette[n]),12*sizeof(float));
+                assert(n3ds_gpu_model_skin_draw(sgpu+ch->vertex_offset,sidx+ch->index_offset,
+                    ch->index_count,compact_rows,ch->bone_count,uv_scale.n,sky,decal,two_sided,&native_material));
+            }
+            ++split_mesh_draws;++counters.parts;counters.triangles+=(unsigned int)index_count/3;return;
+        }
     }
     if(rigid) {
 #ifdef HALO_N3DS_RENDERER_TESTS

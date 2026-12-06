@@ -86,7 +86,12 @@ int n3ds_campaign_overlay_open(struct n3ds_cache_view *xbox,const char *map_name
     struct overlay_patch *patches=NULL;
     unsigned int patch_count=0;
     char message[160];
+    extern int n3ds_input_platform_original_model(void);
     if(!xbox || !map_name || strcmp(map_name,"b30") || !n3ds_campaign_extras_enabled())return 0;
+    if(n3ds_input_platform_original_model()) {
+        n3ds_log("CAMPAIGN VEHICLE: skipped PC overlay on Original model to preserve mission RAM");
+        return 0;
+    }
     if(active || extended || pc_view.tags || !xbox->tag_header || !xbox->instances)return 0;
     if(xbox->tag_header->tag_count<=0 || xbox->tag_header->tag_count+IMPORT_COUNT>=32768)return 0;
     if(n3ds_pc_tags_open("bloodgulch",&pc_view)) {

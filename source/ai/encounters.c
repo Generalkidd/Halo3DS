@@ -1,3 +1,6 @@
+#ifdef HALO_N3DS
+#define HALO_N3DS_INLINE_DATUM 1
+#endif
 /*
 ENCOUNTERS.C
 

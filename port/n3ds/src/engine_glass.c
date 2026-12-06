@@ -106,6 +106,13 @@ const byte *n3ds_cube_load(long tag,short permutation)
 void n3ds_cube_sample(const byte *pixels,const float direction[3],float rgb[4])
 {
     int face;float uv[2];assert(n3ds_cube_coordinates(direction,&face,uv));
+    extern int n3ds_input_platform_original_model(void);
+    if(n3ds_input_platform_original_model()) {
+        int px=PIN((int)(uv[0]*CUBE_SIZE),0,CUBE_SIZE-1),py=PIN((int)(uv[1]*CUBE_SIZE),0,CUBE_SIZE-1);
+        const byte *sample=pixels+((face*CUBE_SIZE+py)*CUBE_SIZE+px)*4;
+        for(int c=0;c<4;++c) rgb[c]=sample[c]*(1.f/255.f);
+        return;
+    }
     float x=uv[0]*CUBE_SIZE-.5f,y=uv[1]*CUBE_SIZE-.5f;
     int ix=(int)floorf(x),iy=(int)floorf(y);float fx=x-ix,fy=y-iy;
     memset(rgb,0,4*sizeof(float));

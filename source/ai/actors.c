@@ -4230,6 +4230,20 @@ static unsigned int native_idle_decision_interval(const struct actor_datum *a,
  return 2;
 }
 
+/* Kevin Boggs: native_og_ai_throttle */
+static boolean native_og_ai_throttle(void)
+{
+ extern int n3ds_input_platform_original_model(void);
+ extern int n3ds_wireless_active(void);
+ extern int n3ds_network_coop_active(void);
+ extern boolean cinematic_in_progress(void);
+ return n3ds_input_platform_original_model() &&
+  game_connection() == _game_connection_local &&
+  !n3ds_wireless_active() &&
+  !n3ds_network_coop_active() &&
+  !cinematic_in_progress();
+}
+
 /* Kevin Boggs: native_decision_due */
 static boolean native_decision_due(long index,const struct actor_datum *a)
 {
@@ -4237,6 +4251,15 @@ static boolean native_decision_due(long index,const struct actor_datum *a)
  if(n3ds_network_coop_active())return TRUE;
  static const struct actor_stimulus_data no_stimuli={0};
  extern boolean cinematic_in_progress(void);
+ if(native_og_ai_throttle()) {
+  if(a->meta.swarm || a->meta.dormant || a->state.command_list_index!=NONE || a->state.action_changed ||
+     a->input.vehicle_index!=NONE || a->input.in_midair || a->input.burning_to_death ||
+     a->external_orders.conversation_index!=NONE)return TRUE;
+  unsigned long phase=(unsigned long)(game_time_get()+DATUM_INDEX_TO_ABSOLUTE_INDEX(index));
+  boolean active_combat=(a->target.target_prop_index!=NONE || a->situation.known_enemies ||
+     a->danger_zone.danger_type || a->input.recent_body_damage>0 || a->input.recent_shield_damage>0);
+  return active_combat ? ((phase&1)==0) : ((phase&3)==0);
+ }
  if(!((game_time_get()+DATUM_INDEX_TO_ABSOLUTE_INDEX(index))&1) || cinematic_in_progress() ||
   a->meta.swarm || a->meta.dormant || a->state.command_list_index!=NONE || a->state.action_changed ||
   a->target.target_prop_index!=NONE || a->situation.known_enemies || a->danger_zone.danger_type ||
@@ -4266,7 +4289,21 @@ static void actor_update(
 		actor_get_timeslice(actor_index);
 		actor_input_update(actor_index);
         ACTOR_STAGE(0);
+#ifdef HALO_N3DS
+		{
+			boolean og_throttle = native_og_ai_throttle() && !actor->meta.swarm && !actor->meta.dormant &&
+				actor->state.command_list_index == NONE && !actor->state.action_changed;
+			unsigned long og_phase = (unsigned long)(game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index));
+			boolean og_combat = actor->target.target_prop_index != NONE || actor->situation.known_enemies ||
+				actor->danger_zone.danger_type || actor->input.recent_body_damage > 0 || actor->input.recent_shield_damage > 0;
+			if (!og_throttle || (og_combat ? ((og_phase & 1) == 0) : ((og_phase & 3) == 0)))
+			{
+				actor_perception_update(actor_index);
+			}
+		}
+#else
 		actor_perception_update(actor_index);
+#endif
         ACTOR_STAGE(1);
 		actor_situation_update(actor_index);
 		actor_emotion_update(actor_index);
@@ -4294,13 +4331,38 @@ static void actor_update(
 				actor_action_control(actor_index);
 				actor_communication_update(actor_index);
 				actor_conversation_control(actor_index);
+#ifdef HALO_N3DS
+				{
+					boolean og_skip_dest = native_og_ai_throttle() &&
+						actor->state.command_list_index == NONE && !actor->state.action_changed &&
+						actor->control.path.path.valid && !actor->control.movement_complete &&
+						(((unsigned long)(game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index)) & 1) != 0);
+					if (!og_skip_dest)
+					{
+						actor_destination_update(actor_index);
+					}
+				}
+#else
 				actor_destination_update(actor_index);
+#endif
         ACTOR_STAGE(4);
 				actor_look_affect_movement(actor_index);
 				actor_move_update(actor_index);
 				actor_look_update(actor_index);
         ACTOR_STAGE(5);
+#ifdef HALO_N3DS
+				{
+					boolean og_skip_combat = native_og_ai_throttle() &&
+						actor->target.target_prop_index == NONE && !actor->situation.known_enemies &&
+						(((unsigned long)(game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index)) & 1) != 0);
+					if (!og_skip_combat)
+					{
+						actor_combat_update(actor_index);
+					}
+				}
+#else
 				actor_combat_update(actor_index);
+#endif
 				actor_unit_control(actor_index);
         ACTOR_STAGE(6);
 			}

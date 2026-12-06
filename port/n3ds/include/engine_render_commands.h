@@ -39,7 +39,8 @@ int n3ds_chicago_command_tests(void);
 void n3ds_chicago_commands_report(void);
 
 #ifdef HALO_N3DS_RENDER_COMMANDS
-#define N3DS_RENDER_FENCE(reason) n3ds_render_commands_flush(reason)
+extern volatile int n3ds_render_commands_busy;
+#define N3DS_RENDER_FENCE(reason) do { if(__builtin_expect(n3ds_render_commands_busy, 0)) n3ds_render_commands_flush(reason); } while(0)
 #else
 #define N3DS_RENDER_FENCE(reason) ((void)0)
 #endif

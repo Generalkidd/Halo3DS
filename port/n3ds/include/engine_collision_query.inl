@@ -4,7 +4,7 @@
  * breakable and moving-object tests retain the original order and precision.
  * Inspired by Halo64's spatial reuse; this implementation retains exact queries.
  * Collision queries run on the simulation thread. No heap allocation per query. */
-#define QUERY_CACHE_SLOTS 16
+#define QUERY_CACHE_SLOTS 64
 #define QUERY_CACHE_NODES 96
 struct native_query_node { long original, children[2]; };
 struct native_query_tree {
@@ -64,12 +64,21 @@ static void native_feature_insert(long *count, long *indices, long index)
 static long native_query_build(struct native_query_tree *tree, long index, unsigned int depth)
 {
     if (depth >= MAXIMUM_BSP3D_DEPTH) { tree->count = QUERY_CACHE_NODES + 1; return NONE; }
+    const struct bsp3d_node *nodes = (!tree->bsp->bsp3d.nodes.definition && tree->bsp->bsp3d.nodes.address)
+        ? (const struct bsp3d_node *)tree->bsp->bsp3d.nodes.address : NULL;
+    const real_plane3d *planes = (!tree->bsp->bsp3d.planes.definition && tree->bsp->bsp3d.planes.address)
+        ? (const real_plane3d *)tree->bsp->bsp3d.planes.address : NULL;
+    const real cx = tree->center.x, cy = tree->center.y, cz = tree->center.z;
+    const real tr = tree->radius;
     while (!(index & LONG_MIN)) {
-        const struct bsp3d_node *node = TAG_BLOCK_GET_ELEMENT(&tree->bsp->bsp3d.nodes, index, struct bsp3d_node);
-        const real_plane3d *plane = TAG_BLOCK_GET_ELEMENT(&tree->bsp->bsp3d.planes, node->plane_designator, real_plane3d);
-        real distance = plane3d_distance_to_point(plane, &tree->center);
+        const struct bsp3d_node *node = nodes ? (nodes + index)
+            : TAG_BLOCK_GET_ELEMENT(&tree->bsp->bsp3d.nodes, index, struct bsp3d_node);
+        const real_plane3d *plane = planes ? (planes + node->plane_designator)
+            : TAG_BLOCK_GET_ELEMENT(&tree->bsp->bsp3d.planes, node->plane_designator, real_plane3d);
+        real distance = plane->n.i * cx + plane->n.j * cy + plane->n.k * cz - plane->d;
         /* A conservative margin also covers float rounding at the boundary. */
-        real extent = tree->radius * MAX(1.f, fabs(plane->n.i) + fabs(plane->n.j) + fabs(plane->n.k)) + 0.001f;
+        real sum = fabsf(plane->n.i) + fabsf(plane->n.j) + fabsf(plane->n.k);
+        real extent = tr * (sum > 1.f ? sum : 1.f) + 0.001f;
         if (distance > extent) { index = node->children[1]; ++tree->skipped; continue; }
         if (distance < -extent) { index = node->children[0]; ++tree->skipped; continue; }
         if (tree->count >= QUERY_CACHE_NODES) { tree->count = QUERY_CACHE_NODES + 1; return NONE; }
@@ -94,22 +103,28 @@ static const struct native_query_tree *native_query_get(const struct collision_b
      * This controls derived-data work only, never actual collision queries. */
     if(native_query_cooldown) {--native_query_cooldown;++native_query_bypassed;return NULL;}
     unsigned int slots = n3ds_input_platform_original_model() ? 8 : QUERY_CACHE_SLOTS;
+    const real cx = center->x, cy = center->y, cz = center->z;
     struct native_query_tree *oldest = native_query_trees;
     for (unsigned int i = 0; i < slots; ++i) {
         struct native_query_tree *tree = native_query_trees + i;
-        real room = tree->radius - radius - 0.001f;
-        if (tree->bsp == bsp && room > 0.f && distance_squared3d(&tree->center, center) < room * room) {
-            tree->stamp = ++native_query_clock; ++native_query_hits;
-            native_query_miss_run=0;
-            return tree->count<=QUERY_CACHE_NODES ? tree : NULL;
+        if (tree->bsp == bsp) {
+            real room = tree->radius - radius - 0.001f;
+            if (room > 0.f) {
+                real dx = tree->center.x - cx, dy = tree->center.y - cy, dz = tree->center.z - cz;
+                if (dx * dx + dy * dy + dz * dz < room * room) {
+                    tree->stamp = ++native_query_clock; ++native_query_hits;
+                    native_query_miss_run=0;
+                    return tree->count<=QUERY_CACHE_NODES ? tree : NULL;
+                }
+            }
         }
         if (tree->stamp < oldest->stamp) oldest = tree;
     }
     ++native_query_misses;
-    if(++native_query_miss_run>=32) {
+    if(++native_query_miss_run>=96) {
         native_query_cooldown=1024;native_query_miss_run=0;return NULL;
     }
-    oldest->bsp = bsp; oldest->center = *center; oldest->radius = radius + 0.25f;
+    oldest->bsp = bsp; oldest->center = *center; oldest->radius = radius + 0.50f;
     oldest->stamp = ++native_query_clock; oldest->count = oldest->skipped = 0;
     oldest->root = native_query_build(oldest, 0, 0);
     /* Remember overflow too: a crowded region must not pay for a failed

@@ -339,14 +339,14 @@ you want to build:
 | Edition | Solution | Configuration | Startup project |
 | --- | --- | --- | --- |
 | Windows 10/11 | [Halo3DS.Setup.WinUI.sln](../port/n3ds/setup/Halo3DS.Setup.WinUI.sln) | Debug / x64 | `Halo3DS.Setup` |
-| Windows 7 | [Halo3DS.Setup.Windows7.sln](../port/n3ds/setup/Halo3DS.Setup.Windows7.sln) | Debug / x86 | `Halo3DS.Setup.Windows7` |
+| Windows 7 | [Halo3DS.Setup.Windows7.sln](../port/n3ds/setup/Halo3DS.Setup.Windows7.sln) | Debug / x64 | `Halo3DS.Setup.Windows7` |
 
 For WinUI, install Visual Studio 2026 (18.x or newer) with the **WinUI application
 development** workload, .NET 10 and Windows SDK tools. See Microsoft's
 [WinUI tools guide](https://learn.microsoft.com/en-us/windows/apps/get-started/start-here)
 and [.NET/Visual Studio support matrix](https://learn.microsoft.com/en-us/dotnet/core/porting/versioning-sdk-msbuild-vs).
 For the Windows 7 solution, install the **.NET desktop development** workload,
-the .NET SDK, .NET 3.5 reference assemblies and Python 3 on your development PC.
+the .NET SDK, .NET Framework 4.7.2 targeting pack and Python 3 on your development PC.
 
 1. In `port/n3ds/setup/`, copy [Setup.local.props.example](../port/n3ds/setup/Setup.local.props.example)
    to `Setup.local.props`. Set `GameBuild` to the full path of your
@@ -387,10 +387,10 @@ run the packaging script using a new output directory:
 
 ### Windows 7 release
 
-Build dependencies are the .NET SDK's Roslyn compiler, .NET 3.5 reference
-assemblies and Python 3. The finished x86 EXE runs on 32-bit or 64-bit Windows 7
-with its .NET Framework 3.5.1 component enabled. It does not ship modern .NET,
-WinUI or Visual C++ runtimes.
+Build dependencies are the .NET SDK's Roslyn compiler, .NET Framework 4.7.2
+reference assemblies and Python 3. The finished x64 EXE runs on 64-bit Windows 7
+SP1+ with .NET Framework 4.7.2+ installed (and out of the box on Windows 10/11).
+It does not ship modern .NET, WinUI or Visual C++ runtimes.
 
 ```powershell
 ./port/n3ds/setup/Windows7/build.ps1 `
@@ -405,10 +405,12 @@ outputs. The app's **Source / licenses** button can export its embedded source Z
 
 `Windows7/adapt-core.py` generates `Windows7/Core/` from the shared core.
 Edit conversion logic in `Core/`, not generated copies. `Compatibility.cs`
-provides bounded reads, SHA-256, JSON, raw DEFLATE behind a validated zlib header,
-and same-volume replacement using `MoveFileExW`. The compiler uses `/nostdlib`,
-only .NET 2.0/3.5 references, `/codepage:65001`, a Windows 6.0 PE subsystem
-minimum and a DPI-aware manifest.
+provides bounded reads, JSON, raw DEFLATE behind a validated zlib header,
+and same-volume replacement using managed `File.Replace` with no direct
+Win32 P/Invokes. The compiler uses `/nostdlib`, only .NET Framework 4.7.2
+references, `/platform:x64`, `/highentropyva+`, `/deterministic`,
+`/codepage:65001`, a Windows 6.0 PE subsystem minimum, a Win32 application icon,
+and a DPI-aware manifest.
 
 ### Setup source and release checks
 

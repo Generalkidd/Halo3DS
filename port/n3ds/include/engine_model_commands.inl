@@ -22,20 +22,42 @@ struct native_model_command {
 int n3ds_gpu_model_geometry_owned(const void *vertices,unsigned int bytes)
 {
 #ifdef HALO_N3DS_RENDER_COMMANDS
+    static struct { unsigned char kind; unsigned short slot; } owned_mru[4];
+    static unsigned int owned_mru_next;
     uintptr_t at=(uintptr_t)vertices;
     if(!vertices || !bytes)return 0;
-    for(unsigned int i=0;i<128;++i) {
-        uintptr_t base=(uintptr_t)published_geometry[i].data;
-        if(base && at>=base && at-base<=published_geometry[i].bytes && bytes<=published_geometry[i].bytes-(at-base))return 1;
+    for(unsigned int k=0;k<4;++k) {
+        unsigned int slot=owned_mru[k].slot;
+        if(owned_mru[k].kind==2 && slot<MODEL_RESIDENT_SLOTS) {
+            uintptr_t base=(uintptr_t)model_resident[slot].data;
+            if(base && model_resident[slot].last_frame==model_frame_serial && at>=base && at-base<=model_resident[slot].bytes && bytes<=model_resident[slot].bytes-(at-base))return 1;
+        } else if(owned_mru[k].kind==1 && slot<128) {
+            uintptr_t base=(uintptr_t)published_geometry[slot].data;
+            if(base && at>=base && at-base<=published_geometry[slot].bytes && bytes<=published_geometry[slot].bytes-(at-base))return 1;
+        } else if(owned_mru[k].kind==3 && slot<MODEL_BLOCKS) {
+            uintptr_t base=(uintptr_t)model_blocks[slot].data;
+            unsigned int size=model_blocks[slot].used*sizeof(struct native_render_vertex);
+            if(base && at>=base && at-base<=size && bytes<=size-(at-base))return 1;
+        }
     }
     for(unsigned int i=0;i<MODEL_RESIDENT_SLOTS;++i) {
         uintptr_t base=(uintptr_t)model_resident[i].data;
-        if(base && model_resident[i].last_frame==model_frame_serial && at>=base && at-base<=model_resident[i].bytes && bytes<=model_resident[i].bytes-(at-base))return 1;
+        if(base && model_resident[i].last_frame==model_frame_serial && at>=base && at-base<=model_resident[i].bytes && bytes<=model_resident[i].bytes-(at-base)) {
+            owned_mru[owned_mru_next&3]=(typeof(owned_mru[0])){2,(unsigned short)i};++owned_mru_next;return 1;
+        }
+    }
+    for(unsigned int i=0;i<128;++i) {
+        uintptr_t base=(uintptr_t)published_geometry[i].data;
+        if(base && at>=base && at-base<=published_geometry[i].bytes && bytes<=published_geometry[i].bytes-(at-base)) {
+            owned_mru[owned_mru_next&3]=(typeof(owned_mru[0])){1,(unsigned short)i};++owned_mru_next;return 1;
+        }
     }
     for(unsigned int i=0;i<MODEL_BLOCKS;++i) {
         uintptr_t base=(uintptr_t)model_blocks[i].data;
         unsigned int size=model_blocks[i].used*sizeof(struct native_render_vertex);
-        if(base && at>=base && at-base<=size && bytes<=size-(at-base))return 1;
+        if(base && at>=base && at-base<=size && bytes<=size-(at-base)) {
+            owned_mru[owned_mru_next&3]=(typeof(owned_mru[0])){3,(unsigned short)i};++owned_mru_next;return 1;
+        }
     }
 #else
     (void)vertices;(void)bytes;

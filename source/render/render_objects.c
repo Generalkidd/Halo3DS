@@ -1,3 +1,6 @@
+#ifdef HALO_N3DS
+#define HALO_N3DS_INLINE_DATUM 1
+#endif
 /*
 RENDER_OBJECTS.C
 
@@ -370,10 +373,15 @@ struct render_lighting *object_get_cached_render_lighting(
     {
         extern struct render_lighting const default_object_lighting;
         struct structure_bsp *bsp=global_structure_bsp_get();
-        const struct render_lighting *source=bsp->default_lighting.ambient_color.red!=0.f?
-            &bsp->default_lighting:&default_object_lighting;
-        lighting_storage=*source;lighting_storage.distant_light_count=2;
-        lighting_storage.point_light_count=0;
+        static const struct structure_bsp *cached_bsp;
+        static float cached_red;
+        if(cached_bsp!=bsp || cached_red!=bsp->default_lighting.ambient_color.red) {
+            const struct render_lighting *source=bsp->default_lighting.ambient_color.red!=0.f?
+                &bsp->default_lighting:&default_object_lighting;
+            lighting_storage=*source;lighting_storage.distant_light_count=2;
+            lighting_storage.point_light_count=0;
+            cached_bsp=bsp;cached_red=bsp->default_lighting.ambient_color.red;
+        }
         return &lighting_storage;
     }
 #endif
@@ -463,6 +471,12 @@ void render_objects(void) {n3ds_render_objects_with_environment(NULL,NULL);}
 void render_object_shadows(
 	void)
 {
+#ifdef HALO_N3DS
+	{
+		extern int n3ds_input_platform_original_model(void);
+		if (n3ds_input_platform_original_model()) return;
+	}
+#endif
 	profile_enter(render_object_shadows_section);
 
 	if (render_shadows)
@@ -547,13 +561,35 @@ static real object_get_level_of_detail_pixels(
      * density thins over a distance band. Solid cover, children, widgets and
      * cinematic movie stars are never affected. */
     struct object_datum *native_object=object_get(object_index);
-    if(native_object->object.type==_object_type_scenery &&
+    extern int n3ds_input_platform_original_model(void);
+    int native_original=n3ds_input_platform_original_model();
+    if(native_original && !TEST_FLAG(native_object->object.flags,_object_movie_star_bit)) {
+        if(native_object->object.type==_object_type_garbage) return -1.f;
+        if(!cinematic_in_progress()) {
+            if((native_object->object.type==_object_type_weapon || native_object->object.type==_object_type_equipment) &&
+               native_object->object.parent_object_index==NONE && pixels<44.f) return -1.f;
+            if(native_object->object.type==_object_type_weapon &&
+               native_object->object.parent_object_index!=NONE && pixels<40.f) return -1.f;
+            if(native_object->object.type==_object_type_biped &&
+               TEST_FLAG(native_object->object.damage_flags,_object_dead_bit) && pixels<72.f) return -1.f;
+            if(native_object->object.type==_object_type_scenery &&
+               native_object->object.first_child_object_index==NONE && native_object->object.first_widget_index==NONE) {
+                int non_solid=object_definition_get(native_object->definition_index)->object.collision_model.index==NONE;
+                if(non_solid) {
+                    unsigned int hash=(unsigned int)object_index*2654435761u;
+                    float cutoff=188.f+(float)(hash>>30)*12.f;
+                    if(pixels<cutoff) return -1.f;
+                } else if(pixels<48.f) {
+                    return -1.f;
+                }
+            }
+        }
+    } else if(!native_original && native_object->object.type==_object_type_scenery &&
        native_object->object.first_child_object_index==NONE && native_object->object.first_widget_index==NONE &&
        !TEST_FLAG(native_object->object.flags,_object_movie_star_bit) &&
        object_definition_get(native_object->definition_index)->object.collision_model.index==NONE) {
-        extern int n3ds_input_platform_original_model(void);
         unsigned int hash=(unsigned int)object_index*2654435761u;
-        float cutoff=(n3ds_input_platform_original_model()?48.f:10.f)+(float)(hash>>30)*(n3ds_input_platform_original_model()?8.f:2.f);
+        float cutoff=10.f+(float)(hash>>30)*2.f;
         if(pixels<cutoff)return -1.f;
     }
     /* Movie-star flags force maximum detail even on tiny background actors.
@@ -619,6 +655,13 @@ static void render_object_list(
 				struct object_definition *definition =
 					object_definition_get(object->definition_index);
 				real level_of_detail_pixels = object_get_level_of_detail_pixels(object_index);
+#ifdef HALO_N3DS
+				if (level_of_detail_pixels < 0.f)
+				{
+					object_index = object->object.next_object_index;
+					continue;
+				}
+#endif
 
 
 				match_assert(
@@ -760,11 +803,17 @@ static void render_object_list(
 
 			if (!data->shadow && object->object.first_widget_index != NONE)
 			{
-				struct render_animation animation;
+#ifdef HALO_N3DS
+				extern int n3ds_input_platform_original_model(void);
+				if (!n3ds_input_platform_original_model() || object_get_level_of_detail_pixels(object_index) >= 96.f)
+#endif
+				{
+					struct render_animation animation;
 
-				animation.colors = object->object.outgoing_change_colors;
-				animation.values = object->object.outgoing_function_values;
-				widgets_render(object_index, data->lighting, &animation);
+					animation.colors = object->object.outgoing_change_colors;
+					animation.values = object->object.outgoing_function_values;
+					widgets_render(object_index, data->lighting, &animation);
+				}
 			}
 
 			if (object->object.first_child_object_index != NONE)
@@ -1016,8 +1065,19 @@ static void object_render_state_refresh(
 		refresh_age = 1;
 	}
 
+#ifdef HALO_N3DS
+	extern int n3ds_input_platform_original_model(void);
+	boolean og_original_lighting = n3ds_input_platform_original_model() != 0;
+#endif
 	if (TEST_FLAG(object_get(object_index)->object.flags, _object_static_lighting_recompute_bit))
 	{
+#ifdef HALO_N3DS
+		if (og_original_lighting)
+		{
+			refresh = refresh_age > 12;
+		}
+		else
+#endif
 		if (level_of_detail_pixels > OBJECT_RENDER_STATE_LARGE_PIXELS)
 		{
 			refresh = refresh_age > 0;
@@ -1049,7 +1109,11 @@ static void object_render_state_refresh(
 		state->refresh_frame_index = render.frame_index;
 	}
 
-	if (rebuild || scene_age > 0)
+	if (rebuild || (scene_age > 0
+#ifdef HALO_N3DS
+		&& (!og_original_lighting || (((unsigned long)(render.frame_index + DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index)) & 3) == 0))
+#endif
+		))
 	{
 		lights_prepare_for_object_dynamic(object_index, &state->desired_lighting);
 	}
@@ -1065,7 +1129,11 @@ static void object_render_state_refresh(
 				state->desired_lighting.point_light_indices[1];
 		}
 	}
-	else if (!rebuild && object_light_interpolate)
+	else if (!rebuild && object_light_interpolate
+#ifdef HALO_N3DS
+		&& !og_original_lighting
+#endif
+		)
 	{
 		real_vector3d velocity;
 		struct render_lighting *lighting = &state->lighting;
@@ -1257,6 +1325,15 @@ static void render_object(
 	{
 		struct object_datum *object = object_get(data->object_index);
 		boolean needs_lighting;
+#ifdef HALO_N3DS
+		extern int n3ds_input_platform_original_model(void);
+		if (n3ds_input_platform_original_model() &&
+			!TEST_FLAG(object->object.flags, _object_invisible_bit) &&
+			object_get_level_of_detail_pixels(data->object_index) < 0.f)
+		{
+			return;
+		}
+#endif
 
 		if (!TEST_FLAG(object->object.flags, _object_invisible_bit) ||
 			object->object.first_child_object_index != NONE ||
@@ -1276,9 +1353,13 @@ static void render_object(
 
 			if (needs_lighting)
 			{
+#ifdef HALO_N3DS
+				data->lighting = object_get_cached_render_lighting(data->object_index, 0.f);
+#else
 				data->lighting = object_get_cached_render_lighting(
 					data->object_index,
 					object_get_level_of_detail_pixels(data->object_index));
+#endif
 			}
 			else
 			{

@@ -17,7 +17,7 @@
 #include "engine_lightmap_filter.inl"
 #include "engine_display_textures.inl"
 
-enum { NATIVE_GAME_TEXTURE_SLOTS = 256, NATIVE_TEXTURE_SLOTS = 512,
+enum { NATIVE_GAME_TEXTURE_SLOTS = 256, NATIVE_TEXTURE_SLOTS = 768,
     NATIVE_TEXTURE_BUDGET = 4*1024*1024, NATIVE_MENU_TEXTURE_BUDGET = 8*1024*1024 };
 struct native_texture_entry {
     struct bitmap_data *bitmap;
@@ -113,6 +113,9 @@ static boolean menu_cache(void)
 static unsigned int texture_total_budget(void)
 {
     unsigned int total=menu_cache()?NATIVE_MENU_TEXTURE_BUDGET:NATIVE_TEXTURE_BUDGET;
+#ifndef HALO_N3DS_TEXTURE_PRESSURE_TEST
+    if(!menu_cache() && !n3ds_input_platform_original_model()) total=8*1024*1024;
+#endif
 #ifdef HALO_N3DS_EXPERIMENTAL_PC_UI
     extern int n3ds_pc_tags_active(void);
     if(!menu_cache() && !n3ds_input_platform_original_model() &&
@@ -131,7 +134,7 @@ static unsigned int texture_budget(void)
 }
 static unsigned int texture_slot_limit(void)
 {
-    return menu_cache() ? NATIVE_TEXTURE_SLOTS : NATIVE_GAME_TEXTURE_SLOTS;
+    return (menu_cache() || !n3ds_input_platform_original_model()) ? NATIVE_TEXTURE_SLOTS : NATIVE_GAME_TEXTURE_SLOTS;
 }
 int n3ds_engine_texture_resolution(unsigned int limit)
 {
@@ -379,7 +382,7 @@ void texture_cache_idle(void)
     /* Admit a few small uploads within a soft CPU budget. Old requests that
      * stopped appearing on screen expire; newer requests cannot continually
      * jump ahead of an older still-visible bitmap. No background GPU calls. */
-    unsigned int maximum=n3ds_input_platform_original_model()?2:4;
+    unsigned int maximum=n3ds_input_platform_original_model()?2:(!menu && texture_frame>30?2:4);
     long long budget_ticks=n3ds_engine_tick_frequency()/500; /* 2 ms */
     for(unsigned int serviced=0;serviced<maximum;++serviced) {
         unsigned int oldest=NATIVE_TEXTURE_SLOTS;
@@ -726,6 +729,7 @@ static void *load_bitmap_now(struct bitmap_data *bitmap, boolean block, boolean 
     void *resource = NULL;
     boolean raw=bitmap && ((bitmap->format>=0 && bitmap->format<=3) || bitmap->format==6 ||
         (bitmap->format>=8 && bitmap->format<=11) || bitmap->format==17);
+    int ui_texture=0;
     unsigned int pixel_stride=bitmap && (bitmap->format<=2 || bitmap->format==17)?1:bitmap && bitmap->format>=10?4:2;
     int pc_bitmap=0,pc_world=0;
 #ifdef HALO_N3DS_EXPERIMENTAL_PC_UI
@@ -749,6 +753,7 @@ static void *load_bitmap_now(struct bitmap_data *bitmap, boolean block, boolean 
         const struct bitmap_group *group=n3ds_cache_resolve(view,tag->base_address,sizeof(*group));
         lightmap=group->usage==4 && bitmap->format==6 && bitmap->type==0;
         priority=texture_priority_name(tag->name);
+        ui_texture=menu_cache() || !strncmp(tag->name,"ui\\",3);
 #ifdef HALO_N3DS_NEAR_WORLD_WIDTH
         if(pc_world && !n3ds_input_platform_original_model() &&
            !strcmp(tag->name,"levels\\test\\timberland\\bitmaps\\timberland_ground"))
@@ -825,11 +830,19 @@ static void *load_bitmap_now(struct bitmap_data *bitmap, boolean block, boolean 
     target_width = MAX(8,MIN(width,resolution));
     target_height = MAX(8,MIN(height,resolution));
     output_bytes = target_width*target_height*4;
-    allocated_bytes=output_bytes;
     int two_mips=pc_world && !menu_cache() && !lightmap &&
         texture_resolution>=128 && target_width>=16 && target_height>=16;
-    if(two_mips) allocated_bytes+=output_bytes/4;
-    if(promotion_levels==2) allocated_bytes+=output_bytes/16;
+    int compact_16=!ui_texture && (bitmap->format==6 || bitmap->format==8 || bitmap->format==10 ||
+        bitmap->format==14 || bitmap->format==17);
+    unsigned int mip_levels=0;
+    if(promotion_levels==2) mip_levels=2;
+    else if(two_mips) mip_levels=1;
+    else if(!ui_texture && !lightmap && target_width>=16 && target_height>=16) {
+        while((target_width>>mip_levels)>=16 && (target_height>>mip_levels)>=16) ++mip_levels;
+    }
+    unsigned int base_gpu_bytes=target_width*target_height*(compact_16?2u:4u);
+    allocated_bytes=0;
+    for(unsigned int ml=0;ml<=mip_levels;++ml) allocated_bytes+=base_gpu_bytes>>(2*ml);
     if (!texture_make_room(allocated_bytes)) return NULL;
     bytes = raw ? width*height*pixel_stride : ((width+3)/4)*((height+3)/4)*block_bytes;
     if (skip > (unsigned)bitmap->pixels_size || bytes > (unsigned)bitmap->pixels_size-skip ||
@@ -893,16 +906,30 @@ static void *load_bitmap_now(struct bitmap_data *bitmap, boolean block, boolean 
      * C3D_TexInit avoids holding both decode scratch and final GPU storage. */
     texture_scratch_free(compressed,compressed_linear);compressed=NULL;compressed_linear=FALSE;
     texture_scratch_free(rgba,rgba_linear);rgba=NULL;rgba_linear=FALSE;
-    resource = promotion_levels==2?n3ds_gpu_texture_create_mips(tiled,target_width,target_height,2):
-        two_mips?n3ds_gpu_texture_create_two_mips(tiled,target_width,target_height):
-        n3ds_gpu_texture_create(tiled,target_width,target_height);
+    int format_kind=0;
+    if(compact_16) {
+        if(bitmap->format==8) format_kind=2;
+        else if(bitmap->format==14) {
+            format_kind=1;
+            unsigned int texel_count=target_width*target_height;
+            for(unsigned int t=0;t<texel_count;++t) if((tiled[t]&255u)<255u) {format_kind=2;break;}
+        } else format_kind=1;
+    }
+    if(promotion_levels==2)
+        resource=n3ds_gpu_texture_create_mips(tiled,target_width,target_height,2);
+    else if(!ui_texture && (format_kind || mip_levels))
+        resource=n3ds_gpu_texture_create_world(tiled,target_width,target_height,format_kind,mip_levels,format_kind>0,two_mips);
+    else
+        resource=n3ds_gpu_texture_create(tiled,target_width,target_height);
     if (!resource) goto done;
 #ifdef HALO_N3DS_SMOOTH_NEAR_TEXTURE
     if(promotion_levels) assert(n3ds_gpu_texture_set_lod_bias(resource,(float)promotion_levels));
 #endif
-    for (i = 0; i < output_bytes; ++i) hash = (hash ^ ((byte *)tiled)[i])*16777619U;
-    /* Verify the published PICA allocation contains exactly the converted bytes. */
-    if (n3ds_gpu_texture_checksum(resource) != hash) { n3ds_gpu_texture_destroy(resource); resource = NULL; goto done; }
+    if (!format_kind && !n3ds_gpu_texture_in_vram(resource)) {
+        for (i = 0; i < output_bytes; ++i) hash = (hash ^ ((byte *)tiled)[i])*16777619U;
+        /* Verify the published PICA allocation contains exactly the converted bytes. */
+        if (n3ds_gpu_texture_checksum(resource) != hash) { n3ds_gpu_texture_destroy(resource); resource = NULL; goto done; }
+    }
     /* Cached map texels are read-only; mutable font/bitmap owners never publish. */
     n3ds_gpu_texture_publish_immutable(resource);
     for (i = 0; i < NATIVE_TEXTURE_SLOTS && entries[i].bitmap; ++i) {}
@@ -966,6 +993,83 @@ void n3ds_engine_texture_prewarm_hud(void)
         "HUD PREWARM: images=%u failed=%u added_kib=%u cache_kib=%u",
         loaded,failed,(texture_bytes>before?texture_bytes-before:0)/1024,texture_bytes/1024);
     n3ds_log(message);
+}
+
+/* Kevin Boggs: prewarm_group_bitmaps */
+static unsigned int prewarm_group_bitmaps(const struct n3ds_cache_view *view,const struct cache_file_tag_instance *tag,unsigned int max_slots,unsigned int max_bytes,int allow_lightmaps)
+{
+    if(!tag || texture_count>=max_slots || texture_bytes>=max_bytes) return 0;
+    struct bitmap_group *group=n3ds_cache_resolve(view,tag->base_address,sizeof(*group));
+    if(!group || group->bitmaps.count<=0 || group->bitmaps.count>64) return 0;
+    if(!allow_lightmaps && group->usage==4) return 0;
+    struct bitmap_data *bitmaps=n3ds_cache_resolve(view,group->bitmaps.address,
+        group->bitmaps.count*sizeof(*bitmaps));
+    if(!bitmaps) return 0;
+    unsigned int loaded=0;
+    for(long image=0;image<group->bitmaps.count;++image) {
+        if(texture_count>=max_slots || texture_bytes>=max_bytes) break;
+        if(bitmaps[image].type!=0) continue;
+        if(cached_bitmap_resource(bitmaps+image)) continue;
+        if(load_bitmap_now(bitmaps+image,TRUE,TRUE)) ++loaded;
+    }
+    return loaded;
+}
+
+/* Kevin Boggs: n3ds_engine_texture_prewarm_bsp */
+void n3ds_engine_texture_prewarm_bsp(long lightmap_group_index)
+{
+#ifdef HALO_N3DS_TEXTURE_PRESSURE_TEST
+    (void)lightmap_group_index;
+    return;
+#else
+    const struct n3ds_cache_view *view=n3ds_engine_cache_view(0);
+    unsigned int generation=n3ds_engine_tag_generation();
+    extern int n3ds_gpu_frame_active(void);
+    if(!initialized || !opened || n3ds_input_platform_original_model() ||
+       !view || !view->tags || !view->tag_header || !view->instances ||
+       !strcmp(view->header.name,"ui") || n3ds_gpu_frame_active()) return;
+    static unsigned int prewarm_combat_generation;
+    static long prewarm_lightmap_group=NONE;
+    static unsigned int prewarm_lightmap_generation;
+    unsigned int max_slots=600u,max_bytes=6u*1024u*1024u;
+    unsigned int before=texture_bytes,loaded=0;
+    if(lightmap_group_index!=NONE &&
+       (prewarm_lightmap_group!=lightmap_group_index || prewarm_lightmap_generation!=generation)) {
+        prewarm_lightmap_group=lightmap_group_index;
+        prewarm_lightmap_generation=generation;
+        struct cache_file_tag_instance *lm_tag=n3ds_cache_tag(view,lightmap_group_index,BITMAP_GROUP_TAG);
+        loaded+=prewarm_group_bitmaps(view,lm_tag,max_slots,max_bytes,1);
+    }
+    if(prewarm_combat_generation!=generation) {
+        prewarm_combat_generation=generation;
+        char map_prefix[48];
+        snprintf(map_prefix,sizeof(map_prefix),"levels\\%s\\",view->header.name);
+        size_t map_prefix_len=strlen(map_prefix);
+        for(int pass=0;pass<2;++pass) {
+            for(long i=0;i<view->tag_header->tag_count;++i) {
+                if(texture_count>=max_slots || texture_bytes>=max_bytes) break;
+                struct cache_file_tag_instance *tag=view->instances+i;
+                if((unsigned long)tag->group_tag!=BITMAP_GROUP_TAG || !tag->name) continue;
+                int match=pass==0 ?
+                    (!strncmp(tag->name,map_prefix,map_prefix_len) ||
+                     !strncmp(tag->name,"weapons\\",8) ||
+                     !strncmp(tag->name,"characters\\",11) ||
+                     !strncmp(tag->name,"vehicles\\",9) ||
+                     !strncmp(tag->name,"effects\\",8)) :
+                    (!strncmp(tag->name,"levels\\",7) ||
+                     !strncmp(tag->name,"scenery\\",8) ||
+                     !strncmp(tag->name,"bitmaps\\",8));
+                if(match) loaded+=prewarm_group_bitmaps(view,tag,max_slots,max_bytes,0);
+            }
+        }
+    }
+    if(loaded) {
+        char message[144];snprintf(message,sizeof(message),
+            "BSP PREWARM: images=%u added_kib=%u cache_slots=%u cache_kib=%u",
+            loaded,(texture_bytes>before?texture_bytes-before:0)/1024,texture_count,texture_bytes/1024);
+        n3ds_log(message);
+    }
+#endif
 }
 
 void *_texture_cache_bitmap_get_hardware_format(struct bitmap_data *bitmap, boolean block, boolean load)

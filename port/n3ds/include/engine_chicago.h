@@ -15,6 +15,8 @@ struct native_chicago_material {
     int point[3],clamp_u[3],clamp_v[3];
     float fade;
     int vertex_fade; /* 1: baked map fade in uv[2].x; 2: fade in color (all UVs retained). */
+    int fade_mode; /* 0: none; 1: 1-|dot(n,dir)|; 2: |dot(n,dir)|. */
+    float fade_dir[3];
     int meter; /* Original tint-mode1 constant-alpha/constant-color blend. */
     unsigned int meter_tint; /* Native C3D RGBA packing. */
     int vertex_color; /* Already evaluated view-dependent generic RGBA. */

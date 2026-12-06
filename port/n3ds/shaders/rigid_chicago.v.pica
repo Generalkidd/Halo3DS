@@ -1,8 +1,9 @@
-; Animated Chicago maps and model skinning in one native vertex pass.
+; Animated Chicago maps, branchless angular fade and model skinning in one native vertex pass.
 .fvec projection[4]
 .fvec bone[3]
 .fvec uv_rows[6]
-.constf constants(0,0,0,1)
+.fvec fade_dir
+.constf constants(0,0.000000000001,0,1)
 .out position position
 .out color color
 .out uv0 texcoord0
@@ -19,7 +20,19 @@
     dp4 position.y, projection[1], r1
     dp4 position.z, projection[2], r1
     dp4 position.w, projection[3], r1
-    mov color, constants.wwww
+    dp3 r2.x, bone[0], v1
+    dp3 r2.y, bone[1], v1
+    dp3 r2.z, bone[2], v1
+    dp3 r3.x, r2, r2
+    max r3.x, constants.y, r3.x
+    rsq r3.x, r3.x
+    mul r2.xyz, r2, r3.x
+    dp3 r3.x, fade_dir, r2
+    max r3.x, r3.x, -r3.x
+    add r3.x, fade_dir.w, -r3.x
+    max r3.x, r3.x, -r3.x
+    min r3.x, constants.w, r3.x
+    mov color, r3.xxxx
     mov r0.xy, v2
     mov r0.zw, constants
     dp4 uv0.x, uv_rows[0], r0

@@ -167,16 +167,18 @@ symbols in this file:
  * Out-of-line reads prevent callers' typed casts from reintroducing alignment
  * assumptions when memcpy is optimized into load/store instructions. */
 #ifdef HALO_N3DS
-static __attribute__((noinline)) real_point3d animation_read_point(void const *data)
+static inline real_point3d animation_read_point(void const *data)
 {
 	real_point3d value;
-	__builtin_memcpy(&value, data, sizeof(value));
+	const unsigned char *p = (const unsigned char *)data;
+	__builtin_memcpy(&value, p, sizeof(value));
 	return value;
 }
-static __attribute__((noinline)) real animation_read_real(void const *data)
+static inline real animation_read_real(void const *data)
 {
 	real value;
-	__builtin_memcpy(&value, data, sizeof(value));
+	const unsigned char *p = (const unsigned char *)data;
+	__builtin_memcpy(&value, p, sizeof(value));
 	return value;
 }
 #else
@@ -713,11 +715,37 @@ void interpolate_node_orientations(
 		struct real_orientation const *original = &original_node_orientations[node_index];
 
 		target->scale = original->scale * inverse_fraction + target->scale * fraction;
+#ifdef HALO_N3DS
+		{
+			real t = fraction;
+			real qi = original->rotation.v.i, qj = original->rotation.v.j, qk = original->rotation.v.k, qw = original->rotation.w;
+			real ti = target->rotation.v.i, tj = target->rotation.v.j, tk = target->rotation.v.k, tw = target->rotation.w;
+			if (qi * ti + qj * tj + qk * tk + qw * tw < 0.f) t = -t;
+			real ri = qi * inverse_fraction + ti * t;
+			real rj = qj * inverse_fraction + tj * t;
+			real rk = qk * inverse_fraction + tk * t;
+			real rw = qw * inverse_fraction + tw * t;
+			real m2 = ri * ri + rj * rj + rk * rk + rw * rw;
+			if (m2 > 0.f) {
+				real inv = 1.f / sqrtf(m2);
+				target->rotation.v.i = ri * inv;
+				target->rotation.v.j = rj * inv;
+				target->rotation.v.k = rk * inv;
+				target->rotation.w = rw * inv;
+			} else {
+				target->rotation.v.i = 0.f;
+				target->rotation.v.j = 0.f;
+				target->rotation.v.k = 0.f;
+				target->rotation.w = 1.f;
+			}
+		}
+#else
 		quaternions_interpolate_and_normalize(
 			&original->rotation,
 			&target->rotation,
 			fraction,
 			&target->rotation);
+#endif
 		target->translation.x = original->translation.x * inverse_fraction + target->translation.x * fraction;
 		target->translation.y = original->translation.y * inverse_fraction + target->translation.y * fraction;
 		target->translation.z = original->translation.z * inverse_fraction + target->translation.z * fraction;

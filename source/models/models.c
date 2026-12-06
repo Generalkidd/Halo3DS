@@ -444,7 +444,10 @@ static void render_model_parts_uncached(
 								if (pass==_render_model_pass_decal)
 								{
 									match_assert("c:\\halo\\SOURCE\\models\\models.c", 491, !TEST_FLAG(flags, _render_model_shadow_bit));
-
+#ifdef HALO_N3DS
+									extern int n3ds_input_platform_original_model(void);
+									if (!n3ds_input_platform_original_model() || TEST_FLAG(flags, _render_model_first_person_bit))
+#endif
 									rasterizer_model_draw(
 										shader,
 										forced_shader_permutation_index ? forced_shader_permutation_index : shader_reference->permutation_index,
@@ -587,7 +590,10 @@ static void render_model_parts(
 								if (pass==_render_model_pass_decal)
 								{
 									match_assert("c:\\halo\\SOURCE\\models\\models.c", 491, !TEST_FLAG(flags, _render_model_shadow_bit));
-
+#ifdef HALO_N3DS
+									extern int n3ds_input_platform_original_model(void);
+									if (!n3ds_input_platform_original_model() || TEST_FLAG(flags, _render_model_first_person_bit))
+#endif
 									rasterizer_model_draw(
 										shader,
 										forced_shader_permutation_index ? forced_shader_permutation_index : shader_reference->permutation_index,
@@ -1137,6 +1143,40 @@ void render_model(
 
 		if (node_matrices)
 		{
+#ifdef HALO_N3DS
+			const struct model_node *nodes_base = (!model->nodes.definition && model->nodes.address)
+				? (const struct model_node *)model->nodes.address : NULL;
+			short count = (short)model->nodes.count;
+			for (node_index = 0; node_index < count; node_index++)
+			{
+				const struct model_node *node = nodes_base ? (nodes_base + node_index)
+					: TAG_BLOCK_GET_ELEMENT(&model->nodes, node_index, struct model_node);
+				const real_matrix4x3 *a = &node_matrices[node_index];
+				const real_matrix4x3 *b = &node->runtime_default_inverse_matrix;
+				real_matrix4x3 *out = &relative_node_matrices[node_index];
+				real af0 = a->forward.i, af1 = a->forward.j, af2 = a->forward.k;
+				real al0 = a->left.i,    al1 = a->left.j,    al2 = a->left.k;
+				real au0 = a->up.i,      au1 = a->up.j,      au2 = a->up.k;
+				real as = a->scale;
+				real bf0 = b->forward.i, bf1 = b->forward.j, bf2 = b->forward.k;
+				real bl0 = b->left.i,    bl1 = b->left.j,    bl2 = b->left.k;
+				real bu0 = b->up.i,      bu1 = b->up.j,      bu2 = b->up.k;
+				real bpx = b->position.x, bpy = b->position.y, bpz = b->position.z;
+				out->scale = as * b->scale;
+				out->forward.i = bf0 * af0 + bf1 * al0 + bf2 * au0;
+				out->forward.j = bf0 * af1 + bf1 * al1 + bf2 * au1;
+				out->forward.k = bf0 * af2 + bf1 * al2 + bf2 * au2;
+				out->left.i    = bl0 * af0 + bl1 * al0 + bl2 * au0;
+				out->left.j    = bl0 * af1 + bl1 * al1 + bl2 * au1;
+				out->left.k    = bl0 * af2 + bl1 * al2 + bl2 * au2;
+				out->up.i      = bu0 * af0 + bu1 * al0 + bu2 * au0;
+				out->up.j      = bu0 * af1 + bu1 * al1 + bu2 * au1;
+				out->up.k      = bu0 * af2 + bu1 * al2 + bu2 * au2;
+				out->position.x = (bpx * af0 + bpy * al0 + bpz * au0) * as + a->position.x;
+				out->position.y = (bpx * af1 + bpy * al1 + bpz * au1) * as + a->position.y;
+				out->position.z = (bpx * af2 + bpy * al2 + bpz * au2) * as + a->position.z;
+			}
+#else
 			for (node_index = 0; node_index<model->nodes.count; node_index++)
 			{
 				struct model_node *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_index, struct model_node);
@@ -1146,6 +1186,7 @@ void render_model(
 					&node->runtime_default_inverse_matrix,
 					&relative_node_matrices[node_index]);
 			}
+#endif
 		}
 		else
 		{
@@ -1173,18 +1214,16 @@ void render_model(
         extern boolean cinematic_in_progress(void);
         int original=n3ds_input_platform_original_model();
         if(TEST_FLAG(flags, _render_model_first_person_bit)) {
-            if(original)geometry_detail_level_index=MIN(geometry_detail_level_index,2);
+            if(original)geometry_detail_level_index=0;
         } else {
-            if(cinematic_in_progress()) {
-                if(original) geometry_detail_level_index=MIN(geometry_detail_level_index,1);
-            } else geometry_detail_level_index=MIN(geometry_detail_level_index,original?1:3);
-            /* Small projected models do not need closeup geometry at 400x240.
-             * Preserve first-person weapons, closeups and all simulation nodes. */
-            if(level_of_detail_pixels<(original?192.f:64.f)) geometry_detail_level_index=MIN(geometry_detail_level_index,original?0:1);
-            else if(!original && level_of_detail_pixels<96.f) geometry_detail_level_index=MIN(geometry_detail_level_index,2);
-            /* Small scenery uses its authored lowest-detail mesh. Cinematic
-             * actors, vehicles and held weapons retain their own policy. */
-            if(TEST_FLAG(flags,_render_model_native_scenery_bit) && level_of_detail_pixels<(original?320.f:112.f))geometry_detail_level_index=0;
+            if(original) {
+                geometry_detail_level_index=0;
+            } else {
+                geometry_detail_level_index=MIN(geometry_detail_level_index,3);
+                if(level_of_detail_pixels<64.f) geometry_detail_level_index=MIN(geometry_detail_level_index,1);
+                else if(level_of_detail_pixels<96.f) geometry_detail_level_index=MIN(geometry_detail_level_index,2);
+                if(TEST_FLAG(flags,_render_model_native_scenery_bit) && level_of_detail_pixels<112.f)geometry_detail_level_index=0;
+            }
         }
         #endif
 		match_assert(
@@ -1365,8 +1404,13 @@ void render_model(
 		model_parameters.skinning.node_matrix_count = model->nodes.count;
 		model_parameters.geometry_flags = 0;
 #ifdef HALO_N3DS
-        if(TEST_FLAG(flags,_render_model_native_unit_bit) && level_of_detail_pixels < 140.f)
-            model_parameters.geometry_flags |= N3DS_GEOMETRY_VERTEX_DIFFUSE;
+        {
+            extern int n3ds_input_platform_original_model(void);
+            int original_vd=n3ds_input_platform_original_model();
+            if((original_vd && !TEST_FLAG(flags, _render_model_first_person_bit) && !TEST_FLAG(flags, _render_model_immediate_bit)) ||
+               (TEST_FLAG(flags,_render_model_native_unit_bit) && level_of_detail_pixels < 140.f))
+                model_parameters.geometry_flags |= N3DS_GEOMETRY_VERTEX_DIFFUSE;
+        }
         /* Native-only packet bits survive the transparent queue. Never apply
          * scenery reductions to actors, first-person weapons or sky packets. */
         if(TEST_FLAG(flags,_render_model_native_scenery_bit) && !TEST_FLAG(flags,_render_model_immediate_bit)) {
@@ -1386,7 +1430,7 @@ void render_model(
 
             int old=n3ds_input_platform_original_model();
             if(old || level_of_detail_pixels<128.f)model_parameters.geometry_flags|=1u<<18;
-            if(level_of_detail_pixels<(old?160.f:64.f))model_parameters.geometry_flags|=1u<<19;
+            if(old || level_of_detail_pixels<64.f)model_parameters.geometry_flags|=1u<<19;
         }
 #endif
 

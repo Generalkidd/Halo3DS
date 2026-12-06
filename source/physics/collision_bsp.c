@@ -1104,8 +1104,26 @@ static void collision_surface_test_sphere(
 
 	radius_squared = data->radius * data->radius;
 	edge_index = surface->first_edge_index;
+#ifdef HALO_N3DS
+	const struct collision_edge *edges_base = (!data->bsp->edges.definition && data->bsp->edges.address)
+		? (const struct collision_edge *)data->bsp->edges.address : NULL;
+	const struct collision_vertex *verts_base = (!data->bsp->vertices.definition && data->bsp->vertices.address)
+		? (const struct collision_vertex *)data->bsp->vertices.address : NULL;
+	const real cx = data->center->x, cy = data->center->y, cz = data->center->z;
+#endif
 	do
 	{
+#ifdef HALO_N3DS
+		struct collision_edge const *edge = edges_base ? (edges_base + edge_index)
+			: TAG_BLOCK_GET_ELEMENT(&data->bsp->edges, edge_index, struct collision_edge);
+		boolean reverse = edge->surface_indices[1] == surface_index;
+		long vertex_index = edge->vertex_indices[reverse];
+		struct collision_vertex const *vertex = verts_base ? (verts_base + vertex_index)
+			: TAG_BLOCK_GET_ELEMENT(&data->bsp->vertices, vertex_index, struct collision_vertex);
+		real delta_x = vertex->point.x - cx;
+		real delta_y = vertex->point.y - cy;
+		real delta_z = vertex->point.z - cz;
+#else
 		struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(
 			&data->bsp->edges,
 			edge_index,
@@ -1119,6 +1137,7 @@ static void collision_surface_test_sphere(
 		real delta_x = vertex->point.x - data->center->x;
 		real delta_y = vertex->point.y - data->center->y;
 		real delta_z = vertex->point.z - data->center->z;
+#endif
 		real distance_squared =
 			delta_x * delta_x +
 			delta_y * delta_y +
@@ -1134,8 +1153,13 @@ static void collision_surface_test_sphere(
 		}
 
         struct collision_vertex const *vertex0 = vertex;
+#ifdef HALO_N3DS
+        struct collision_vertex const *vertex1 = verts_base ? (verts_base + edge->vertex_indices[!reverse])
+            : TAG_BLOCK_GET_ELEMENT(&data->bsp->vertices, edge->vertex_indices[!reverse], struct collision_vertex);
+#else
         struct collision_vertex const *vertex1 = TAG_BLOCK_GET_ELEMENT(
             &data->bsp->vertices, edge->vertex_indices[!reverse], struct collision_vertex);
+#endif
 		real_vector3d edge_vector;
 
         edge_vector.i=vertex1->point.x-vertex0->point.x;
@@ -1174,6 +1198,15 @@ static void collision_surface_test_sphere(
 		edge_index = surface->first_edge_index;
 		do
 		{
+#ifdef HALO_N3DS
+			struct collision_edge const *edge = edges_base ? (edges_base + edge_index)
+				: TAG_BLOCK_GET_ELEMENT(&data->bsp->edges, edge_index, struct collision_edge);
+			boolean reverse = edge->surface_indices[1] == surface_index;
+			struct collision_vertex const *vertex0 = verts_base ? (verts_base + edge->vertex_indices[reverse])
+				: TAG_BLOCK_GET_ELEMENT(&data->bsp->vertices, edge->vertex_indices[reverse], struct collision_vertex);
+			struct collision_vertex const *vertex1 = verts_base ? (verts_base + edge->vertex_indices[!reverse])
+				: TAG_BLOCK_GET_ELEMENT(&data->bsp->vertices, edge->vertex_indices[!reverse], struct collision_vertex);
+#else
 			struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(
 				&data->bsp->edges,
 				edge_index,
@@ -1187,6 +1220,7 @@ static void collision_surface_test_sphere(
 				&data->bsp->vertices,
 				edge->vertex_indices[!reverse],
 				struct collision_vertex);
+#endif
 			real_point2d point0;
 			real_point2d point1;
 			real_vector2d vector0;
@@ -1432,6 +1466,33 @@ static void bsp2d_test_sphere_recursive(
 	struct collision_bsp_test_sphere_context *data,
 	long child_index)
 {
+#ifdef HALO_N3DS
+	const struct bsp2d_node *nodes2d = (!data->bsp->bsp2d.nodes.definition && data->bsp->bsp2d.nodes.address)
+		? (const struct bsp2d_node *)data->bsp->bsp2d.nodes.address : NULL;
+	const real cx = data->center2d.x, cy = data->center2d.y, rad = data->radius;
+	while (!(child_index & LONG_MIN))
+	{
+		struct bsp2d_node const *node = nodes2d ? (nodes2d + child_index)
+			: TAG_BLOCK_GET_ELEMENT(&data->bsp->bsp2d.nodes, child_index, struct bsp2d_node);
+		real distance = (node->plane.n.i * cx + node->plane.n.j * cy) - node->plane.d;
+		boolean reaches_first_child = distance <= rad;
+		boolean reaches_second_child = distance >= -rad;
+
+		if (reaches_first_child)
+		{
+			if (!reaches_second_child)
+			{
+				child_index = node->child_indices[0];
+				continue;
+			}
+			bsp2d_test_sphere_recursive(data, node->child_indices[0]);
+		}
+		else if (!reaches_second_child)
+			return;
+
+		child_index = node->child_indices[1];
+	}
+#else
 	while (!(child_index & LONG_MIN))
 	{
 		struct bsp2d_node const *node = TAG_BLOCK_GET_ELEMENT(
@@ -1449,6 +1510,7 @@ static void bsp2d_test_sphere_recursive(
 
 		child_index = node->child_indices[1];
 	}
+#endif
 
 	collision_surface_test_sphere(data, child_index & LONG_MAX);
 
@@ -1625,23 +1687,34 @@ static void bsp3d_test_sphere_recursive(
 	struct collision_bsp_test_sphere_context *data,
 	long node_index)
 {
+#ifdef HALO_N3DS
+	const struct bsp3d_node *nodes_base = (!data->bsp->bsp3d.nodes.definition && data->bsp->bsp3d.nodes.address)
+		? (const struct bsp3d_node *)data->bsp->bsp3d.nodes.address : NULL;
+	const real_plane3d *planes_base = (!data->bsp->bsp3d.planes.definition && data->bsp->bsp3d.planes.address)
+		? (const real_plane3d *)data->bsp->bsp3d.planes.address : NULL;
+	const real cx = data->center->x, cy = data->center->y, cz = data->center->z, rad = data->radius;
+	const struct native_query_node *qnodes = data->native_tree ? data->native_tree->nodes : NULL;
+#endif
 	while (!(node_index & LONG_MIN))
 	{
 #ifdef HALO_N3DS
-        const struct native_query_node *cached = data->native_tree ? &data->native_tree->nodes[node_index] : NULL;
+        const struct native_query_node *cached = qnodes ? (qnodes + node_index) : NULL;
         long original_index = cached ? cached->original : node_index;
+		struct bsp3d_node const *node = nodes_base ? (nodes_base + original_index)
+			: TAG_BLOCK_GET_ELEMENT(&data->bsp->bsp3d.nodes, original_index, struct bsp3d_node);
+        const long *children = cached ? cached->children : node->children;
+		real_plane3d const *plane = planes_base ? (planes_base + node->plane_designator)
+			: TAG_BLOCK_GET_ELEMENT(&data->bsp->bsp3d.planes, node->plane_designator, real_plane3d);
+		real distance = (plane->n.i * cx + plane->n.j * cy + plane->n.k * cz) - plane->d;
+		boolean reaches_second_child = distance < rad;
+		boolean child_index = distance > -rad;
 #else
         long original_index = node_index;
-#endif
 		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(
 			&data->bsp->bsp3d.nodes,
 			original_index,
 			struct bsp3d_node);
-#ifdef HALO_N3DS
-        const long *children = cached ? cached->children : node->children;
-#else
         const long *children = node->children;
-#endif
 		real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
 			&data->bsp->bsp3d.planes,
 			node->plane_designator,
@@ -1649,6 +1722,7 @@ static void bsp3d_test_sphere_recursive(
 		real distance = plane3d_distance_to_point(plane, data->center);
 		boolean reaches_second_child = distance < data->radius;
 		boolean child_index = distance > -data->radius;
+#endif
 
 		if (child_index && reaches_second_child)
 		{
@@ -1679,10 +1753,19 @@ static void bsp3d_test_sphere_recursive(
 	if (node_index != NONE)
 	{
 		long leaf_index = node_index & LONG_MAX;
+#ifdef HALO_N3DS
+		const struct collision_leaf *leaves_base = (!data->bsp->leaves.definition && data->bsp->leaves.address)
+			? (const struct collision_leaf *)data->bsp->leaves.address : NULL;
+		const struct bsp2d_reference *refs_base = (!data->bsp->bsp2d_references.definition && data->bsp->bsp2d_references.address)
+			? (const struct bsp2d_reference *)data->bsp->bsp2d_references.address : NULL;
+		struct collision_leaf const *leaf = leaves_base ? (leaves_base + leaf_index)
+			: TAG_BLOCK_GET_ELEMENT(&data->bsp->leaves, leaf_index, struct collision_leaf);
+#else
 		struct collision_leaf const *leaf = TAG_BLOCK_GET_ELEMENT(
 			&data->bsp->leaves,
 			leaf_index,
 			struct collision_leaf);
+#endif
 		long reference_index;
 
 		if (data->result->leaf_count < 256)
@@ -1697,21 +1780,32 @@ static void bsp3d_test_sphere_recursive(
 				leaf->first_bsp2d_reference_index + leaf->bsp2d_reference_count;
 			reference_index++)
 		{
+#ifdef HALO_N3DS
+			struct bsp2d_reference const *reference = refs_base ? (refs_base + reference_index)
+				: TAG_BLOCK_GET_ELEMENT(&data->bsp->bsp2d_references, reference_index, struct bsp2d_reference);
+#else
 			struct bsp2d_reference const *reference = TAG_BLOCK_GET_ELEMENT(
 				&data->bsp->bsp2d_references,
 				reference_index,
 				struct bsp2d_reference);
+#endif
 			short stack_index;
 
 			for (stack_index = 0; stack_index < data->stack_depth; stack_index++)
 			{
 				if (data->plane_stack[stack_index] == reference->plane_designator)
 				{
+#ifdef HALO_N3DS
+					real_plane3d const *plane = planes_base ? (planes_base + (reference->plane_designator & LONG_MAX))
+						: TAG_BLOCK_GET_ELEMENT(&data->bsp->bsp3d.planes, reference->plane_designator & LONG_MAX, real_plane3d);
+					real plane_distance = plane->d - (plane->n.i * cx + plane->n.j * cy + plane->n.k * cz);
+#else
 					real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
 						&data->bsp->bsp3d.planes,
 						reference->plane_designator & LONG_MAX,
 						real_plane3d);
 					real plane_distance = -plane3d_distance_to_point(plane, data->center);
+#endif
 					real_point3d projected_center;
 					real absolute_i;
 					real absolute_j;
@@ -1756,6 +1850,52 @@ static boolean collision_bsp_test_vector_recursive(
 	real t0,
 	real t1)
 {
+#ifdef HALO_N3DS
+	const struct bsp3d_node *nodes_base = (!data->bsp->bsp3d.nodes.definition && data->bsp->bsp3d.nodes.address)
+		? (const struct bsp3d_node *)data->bsp->bsp3d.nodes.address : NULL;
+	const real_plane3d *planes_base = (!data->bsp->bsp3d.planes.definition && data->bsp->bsp3d.planes.address)
+		? (const real_plane3d *)data->bsp->bsp3d.planes.address : NULL;
+	const real px = data->point->x, py = data->point->y, pz = data->point->z;
+	const real vx = data->vector->i, vy = data->vector->j, vz = data->vector->k;
+
+	while (!(node_index & LONG_MIN))
+	{
+		struct bsp3d_node const *node = nodes_base ? (nodes_base + node_index)
+			: TAG_BLOCK_GET_ELEMENT(&data->bsp->bsp3d.nodes, node_index, struct bsp3d_node);
+		real_plane3d const *plane = planes_base ? (planes_base + node->plane_designator)
+			: TAG_BLOCK_GET_ELEMENT(&data->bsp->bsp3d.planes, node->plane_designator, real_plane3d);
+		real distance = (plane->n.i * px + plane->n.j * py + plane->n.k * pz) - plane->d;
+		real dot = vx * plane->n.i + vy * plane->n.j + vz * plane->n.k;
+		real distance0 = dot*t0 + distance;
+		real distance1 = dot*t1 + distance;
+		boolean reaches_back = distance0 < 0.f || distance1 < 0.f;
+		boolean reaches_front = distance0 >= 0.f || distance1 >= 0.f;
+
+		if (reaches_back && reaches_front)
+		{
+			boolean front = dot > 0.f;
+			real t = -(distance/dot);
+
+			if (collision_bsp_test_vector_recursive(
+				data,
+				node->children[!front],
+				t0,
+				t))
+			{
+				return TRUE;
+			}
+			if (data->result->t <= t)
+			{
+				return FALSE;
+			}
+			data->last_plane_index = node->plane_designator;
+			node_index = node->children[front];
+			t0 = t;
+			continue;
+		}
+		node_index = node->children[reaches_front];
+	}
+#else
 	if (!(node_index & LONG_MIN))
 	{
 		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(
@@ -1810,6 +1950,7 @@ static boolean collision_bsp_test_vector_recursive(
 		}
 	}
 	else
+#endif
 	{
 		long leaf_index = NONE;
 		byte contents = _contents_solid;

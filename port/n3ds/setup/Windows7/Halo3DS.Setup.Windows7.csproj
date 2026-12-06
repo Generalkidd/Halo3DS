@@ -2,13 +2,14 @@
 <Project ToolsVersion="Current" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
-    <Platform Condition="'$(Platform)' == ''">x86</Platform>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
     <ProjectGuid>{691525AF-7800-4811-8F7E-F93D6BFF1FE7}</ProjectGuid>
     <OutputType>WinExe</OutputType>
     <AssemblyName>Halo3DS Setup Windows 7</AssemblyName>
     <RootNamespace>HaloSetup.Windows7</RootNamespace>
-    <TargetFrameworkVersion>v3.5</TargetFrameworkVersion>
-    <PlatformTarget>x86</PlatformTarget>
+    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <LangVersion>latest</LangVersion>
     <CodePage>65001</CodePage>
     <Nullable>enable</Nullable>
@@ -34,9 +35,10 @@
     <None Include="build.ps1" />
     <None Include="..\..\..\..\docs\DEVELOPMENT.md"><Link>Developer notes.md</Link></None>
     <None Include="app.manifest" />
+    <None Include="app.ico" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
-  <!-- Use the same CLR 2 compiler references and packaging as command-line releases.
+  <!-- Use the same .NET 4.7.2 compiler references and packaging as command-line releases.
        Avoid a second set of subtly different Windows 7 compiler flags. -->
   <Target Name="Build">
     <Error Condition="!Exists('$(GameBuild)')" Text="Set GameBuild in setup/Setup.local.props to your Halo3DS.3dsx. See Setup.local.props.example." />

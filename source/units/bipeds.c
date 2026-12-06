@@ -531,6 +531,7 @@ static struct {
 } n3ds_biped_movement[256];
 extern int n3ds_wireless_active(void);
 extern int n3ds_network_coop_active(void);
+extern int n3ds_input_platform_original_model(void);
 /* Kevin Boggs: n3ds_biped_physics_reset */
 void n3ds_biped_physics_reset(void)
 {
@@ -4323,8 +4324,13 @@ boolean biped_update(
 
 		CHARACTER_STAGE(1);
 #ifdef HALO_N3DS_PHYSICS_15HZ
-        {
+        int og_biped_step_ran = 1;
+        if (!n3ds_input_platform_original_model()) {
+            biped_update_moving(biped_index, &animation);
+        } else {
             unsigned slot = (unsigned)biped_index & 255u;
+            int crouch_steady = (!animation.crouching && biped->biped.crouch == 0.f) ||
+                (animation.crouching && biped->biped.crouch == 1.f);
             int reduced = game_connection() == _game_connection_local &&
                 !n3ds_wireless_active() && !n3ds_network_coop_active() && !cinematic_in_progress() &&
                 biped->unit.player_index == NONE && biped->unit.actor_index != NONE &&
@@ -4336,8 +4342,7 @@ boolean biped_update(
                 !(biped->biped.flags & (FLAG(_biped_airborne_bit) | FLAG(_biped_slipping_bit))) &&
                 biped->biped.landing == NONE && biped->biped.elevator_object_index == NONE &&
                 biped->biped.elevator_ticks <= 0 && biped->biped.jump_recovery_timer == CHAR_MAX &&
-                !animation.crouching && biped->biped.crouch == 0.f &&
-                biped->unit.animation.base_seat_index != _unit_base_seat_crouch &&
+                crouch_steady &&
                 biped->unit.melee_attack_state == _unit_melee_attack_none &&
                 !TEST_FLAG(biped->unit.control_flags, _unit_control_jump_bit) &&
                 biped->unit.animation.state <= _unit_state_move_right;
@@ -4347,7 +4352,7 @@ boolean biped_update(
             extern void n3ds_physics_profile_step(int kind,int step);
             n3ds_physics_profile_step(0,step);
 #endif
-            if(!step) animation = n3ds_biped_movement[slot].animation;
+            if(!step) { animation = n3ds_biped_movement[slot].animation; og_biped_step_ran = 0; }
             else {
                 n3ds_biped_step = (real)step;
                 biped_update_moving(biped_index, &animation);
@@ -4424,8 +4429,16 @@ boolean biped_update(
 			--biped->biped.player_melee_ticks;
 		}
 
+#ifdef HALO_N3DS_PHYSICS_15HZ
+		if (og_biped_step_ran)
+		{
+			biped_try_to_make_footsteps(biped_index);
+			biped_falling_danger(biped_index);
+		}
+#else
 		biped_try_to_make_footsteps(biped_index);
 		biped_falling_danger(biped_index);
+#endif
 		biped_check_discard(biped_index);
 	}
 

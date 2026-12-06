@@ -209,7 +209,9 @@ void n3ds_water_bsp_draw(const struct transparent_geometry_group *group)
     unsigned int index_count=triangles->count*3;const unsigned short *indices=triangles->base_address;
     assert(indices && n3ds_cache_resolve(bsp,indices,index_count*2)==indices);
     if(water_bsp_generation!=n3ds_engine_cache_generation()) {n3ds_water_bsp_release();water_bsp_generation=n3ds_engine_cache_generation();}
+    extern int n3ds_input_platform_original_model(void);
     struct native_water_material material={.flags=w->flags};
+    if(n3ds_input_platform_original_model() && w->base_map.index!=NONE) material.flags&=~2u;
     for(int c=0;c<4;++c) {
         material.perpendicular[c]=c==3?w->perpendicular.alpha:w->perpendicular.rgb.n[c];
         material.parallel[c]=c==3?w->parallel.alpha:w->parallel.rgb.n[c];
@@ -232,7 +234,7 @@ void n3ds_water_bsp_draw(const struct transparent_geometry_group *group)
             }
         }
         if(entry || !water_bsp_uncached) {
-            char text[192];snprintf(text,sizeof(text),"BSP WATER GPU: vertices=%u triangles=%u flags=%u passes=%u gpu_waves=%d bytes=%u",count,index_count/3,w->flags,1+!!(w->flags&2),!!entry,water_bsp_bytes);n3ds_log(text);
+            char text[192];snprintf(text,sizeof(text),"BSP WATER GPU: vertices=%u triangles=%u flags=%u passes=%u gpu_waves=%d bytes=%u",count,index_count/3,material.flags,1+!!(material.flags&2),!!entry,water_bsp_bytes);n3ds_log(text);
         }
     }
     float phase[4];

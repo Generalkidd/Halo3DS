@@ -11,6 +11,45 @@
 enum { PLASMA_TEXTURE_SLOTS=16, PLASMA_TEXTURE_BYTES=128*1024 };
 static struct {void *owner,*resource;unsigned int identity,bytes;} plasma_textures[PLASMA_TEXTURE_SLOTS];
 static unsigned int plasma_texture_bytes;
+static unsigned int vram_texture_bytes,vram_texture_count;
+enum { PENDING_VRAM_MAX=16 };
+static struct { void *staging; void *dst; unsigned int total; } pending_vram[PENDING_VRAM_MAX];
+static void *retired_vram[PENDING_VRAM_MAX];
+static unsigned int pending_vram_count,retired_vram_count;
+/* Kevin Boggs: n3ds_gpu_textures_flush_vram_uploads */
+void n3ds_gpu_textures_flush_vram_uploads(void)
+{
+    for(unsigned int i=0;i<retired_vram_count;++i) linearFree(retired_vram[i]);
+    retired_vram_count=0;
+    for(unsigned int i=0;i<pending_vram_count;++i) {
+        C3D_SyncTextureCopy((u32 *)pending_vram[i].staging,0,(u32 *)pending_vram[i].dst,0,pending_vram[i].total,8);
+        retired_vram[retired_vram_count++]=pending_vram[i].staging;
+    }
+    pending_vram_count=0;
+}
+/* Kevin Boggs: texture_vram_drain_sync */
+static void texture_vram_drain_sync(void)
+{
+    for(unsigned int i=0;i<pending_vram_count;++i) {
+        C3D_SyncTextureCopy((u32 *)pending_vram[i].staging,0,(u32 *)pending_vram[i].dst,0,pending_vram[i].total,8);
+        linearFree(pending_vram[i].staging);
+    }
+    pending_vram_count=0;
+    for(unsigned int i=0;i<retired_vram_count;++i) linearFree(retired_vram[i]);
+    retired_vram_count=0;
+}
+/* Kevin Boggs: texture_addr_vram */
+static inline int texture_addr_vram(const void *p)
+{
+    uintptr_t a=(uintptr_t)p;
+    return a>=0x1F000000u && a<0x1F600000u;
+}
+/* Kevin Boggs: n3ds_gpu_texture_in_vram */
+int n3ds_gpu_texture_in_vram(void *resource)
+{
+    C3D_Tex *tex=resource;
+    return tex && C3D_TexGetType(tex)==GPU_TEX_2D && texture_addr_vram(tex->data);
+}
 /* Original-model RGBA4 font atlases need fresh immutable versions while a
  * frame is queued. Reserve four 32 KiB images at first font creation, before
  * world allocations fragment linear memory. Larger bursts retain malloc/
@@ -50,7 +89,7 @@ static void texture_prepare_owner(unsigned int stage,void *resource)
 #endif
 /* Derivative identities must not displace the256 ordinary map identities.
  * Keep256 hash buckets; the16 extra records cost192 bytes on ARM32. */
-enum { IMMUTABLE_BUCKETS=256, IMMUTABLE_SLOTS=256+PLASMA_TEXTURE_SLOTS };
+enum { IMMUTABLE_BUCKETS=1024, IMMUTABLE_SLOTS=768+PLASMA_TEXTURE_SLOTS };
 static struct {void *resource;unsigned int id;unsigned short next;} immutable[IMMUTABLE_SLOTS];
 /* Index+1 chains keep lookups bounded without tombstones after map churn. */
 static unsigned short immutable_bucket[IMMUTABLE_BUCKETS];
@@ -99,7 +138,9 @@ static void forget_identity(void *resource)
 }
 int n3ds_gpu_texture_identity_tests(void)
 {
-    C3D_Tex fake[IMMUTABLE_SLOTS+1];unsigned int ids[IMMUTABLE_SLOTS],pixel=0;
+    static C3D_Tex fake[IMMUTABLE_SLOTS+1];
+    static unsigned int ids[IMMUTABLE_SLOTS];
+    unsigned int pixel=0;
     if(!initialized) return 0;
     for(unsigned int i=0;i<IMMUTABLE_SLOTS;++i) if(immutable[i].resource) return 0;
     memset(fake,0,sizeof(fake));
@@ -364,8 +405,10 @@ void n3ds_gpu_textures_dispose(void)
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_TEXTURE);
     if (!initialized) return;
     if (!n3ds_gpu_texture_barrier()) abort();
+    texture_vram_drain_sync();
     {extern void n3ds_log(const char *);char message[120];
-     snprintf(message,sizeof(message),"NATIVE SAMPLERS: requests=%u descriptor_updates=%u",bind_requests,bind_updates);n3ds_log(message);}
+     snprintf(message,sizeof(message),"NATIVE SAMPLERS: requests=%u descriptor_updates=%u vram_tex=%u/%u",bind_requests,bind_updates,vram_texture_count,vram_texture_bytes);n3ds_log(message);}
+    vram_texture_bytes=vram_texture_count=0;
     for(unsigned int i=0;i<PLASMA_TEXTURE_SLOTS;++i) if(plasma_textures[i].resource) {
         void *child=plasma_textures[i].resource;memset(plasma_textures+i,0,sizeof(plasma_textures[i]));
         n3ds_gpu_texture_destroy(child);
@@ -460,6 +503,143 @@ void *n3ds_gpu_texture_create_mips(const unsigned int *pixels,unsigned int width
     }
     return texture;
 }
+/* Kevin Boggs: pack_tiled_level */
+static void pack_tiled_level(const unsigned int *src,void *dst,unsigned int count,int format_kind)
+{
+    if(format_kind==0) {
+        memcpy(dst,src,count*4);
+    } else if(format_kind==1) {
+        unsigned short *out=dst;
+        for(unsigned int i=0;i<count;++i) {
+            unsigned int rgba=src[i];
+            unsigned int r=(((rgba>>24)&255u)*31u+127u)/255u;
+            unsigned int g=(((rgba>>16)&255u)*63u+127u)/255u;
+            unsigned int b=(((rgba>>8)&255u)*31u+127u)/255u;
+            out[i]=(unsigned short)((r<<11)|(g<<5)|b);
+        }
+    } else {
+        unsigned short *out=dst;
+        for(unsigned int i=0;i<count;++i) {
+            unsigned int rgba=src[i];
+            unsigned int r=(((rgba>>24)&255u)*31u+127u)/255u;
+            unsigned int g=(((rgba>>16)&255u)*31u+127u)/255u;
+            unsigned int b=(((rgba>>8)&255u)*31u+127u)/255u;
+            unsigned int a=(rgba&255u)>=128u?1u:0u;
+            out[i]=(unsigned short)((r<<11)|(g<<6)|(b<<1)|a);
+        }
+    }
+}
+/* Kevin Boggs: downsample_tiled_rgba8 */
+static void downsample_tiled_rgba8(const unsigned int *parent,unsigned int pw,unsigned int ph,unsigned int *child,int cutout)
+{
+    unsigned int cw=pw/2,ch=ph/2;
+    for(unsigned int y=0;y<ch;++y) for(unsigned int x=0;x<cw;++x) {
+        unsigned int s[4]={
+            parent[mip_texel(pw,2*x,2*y)],parent[mip_texel(pw,2*x+1,2*y)],
+            parent[mip_texel(pw,2*x,2*y+1)],parent[mip_texel(pw,2*x+1,2*y+1)]
+        };
+        if(cutout) {
+            unsigned int r=0,g=0,b=0,n=0;
+            for(int k=0;k<4;++k) if((s[k]&255u)>=128u) {
+                r+=(s[k]>>24)&255u;g+=(s[k]>>16)&255u;b+=(s[k]>>8)&255u;++n;
+            }
+            if(n) {
+                r=(r+n/2)/n;g=(g+n/2)/n;b=(b+n/2)/n;
+                child[mip_texel(cw,x,y)]=(r<<24)|(g<<16)|(b<<8)|(n>=2u?255u:0u);
+            } else {
+                unsigned int color=0;
+                for(unsigned int shift=8;shift<32;shift+=8)
+                    color|=((((s[0]>>shift)&255u)+((s[1]>>shift)&255u)+((s[2]>>shift)&255u)+((s[3]>>shift)&255u)+2u)/4u)<<shift;
+                child[mip_texel(cw,x,y)]=color;
+            }
+        } else {
+            unsigned int color=0;
+            for(unsigned int shift=0;shift<32;shift+=8)
+                color|=((((s[0]>>shift)&255u)+((s[1]>>shift)&255u)+((s[2]>>shift)&255u)+((s[3]>>shift)&255u)+2u)/4u)<<shift;
+            child[mip_texel(cw,x,y)]=color;
+        }
+    }
+}
+/* Kevin Boggs: n3ds_gpu_texture_create_world */
+void *n3ds_gpu_texture_create_world(const unsigned int *pixels,unsigned int width,unsigned int height,
+    int format_kind,unsigned int levels,int prefer_vram,int trilinear)
+{
+    N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_TEXTURE);
+    extern int n3ds_gpu_frame_active(void);
+    if(!initialized || !pixels || width<8 || height<8 || width>512 || height>512 ||
+       (width&(width-1)) || (height&(height-1)) || format_kind<0 || format_kind>2) return NULL;
+    unsigned int max_allowed=0;
+    while((width>>max_allowed)>=16 && (height>>max_allowed)>=16) ++max_allowed;
+    if(levels>max_allowed) levels=max_allowed;
+    GPU_TEXCOLOR gpu_fmt=format_kind==1?GPU_RGB565:format_kind==2?GPU_RGBA5551:GPU_RGBA8;
+    unsigned int bpp=format_kind?2u:4u;
+    unsigned int base_size=width*height*bpp;
+    unsigned int total=C3D_TexCalcTotalSize(base_size,levels);
+    C3D_Tex *texture=calloc(1,sizeof(*texture));if(!texture) return NULL;
+    enum { VRAM_TEX_CAP=1536u*1024u, VRAM_TEX_RESERVE=2400u*1024u };
+    int use_vram=prefer_vram && !n3ds_gpu_frame_active() &&
+        total<=VRAM_TEX_CAP && vram_texture_bytes<=VRAM_TEX_CAP-total &&
+        vramSpaceFree()>=VRAM_TEX_RESERVE+total;
+    void *staging=NULL;
+    if(use_vram) {
+        staging=linearAlloc(total);
+        if(!staging || !C3D_TexInitWithParams(texture,NULL,(C3D_TexInitParams){width,height,(u8)levels,gpu_fmt,GPU_TEX_2D,true})) {
+            if(staging) {linearFree(staging);staging=NULL;}
+            use_vram=0;
+        }
+    }
+    if(!use_vram) {
+        if(!C3D_TexInitWithParams(texture,NULL,(C3D_TexInitParams){width,height,(u8)levels,gpu_fmt,GPU_TEX_2D,false})) {
+            free(texture);return NULL;
+        }
+    }
+    unsigned char *dst=(unsigned char *)(use_vram?staging:texture->data);
+    pack_tiled_level(pixels,dst,width*height,format_kind);
+    if(levels>0) {
+        unsigned int *tmp0=malloc((width/2)*(height/2)*4);
+        unsigned int *tmp1=levels>1?malloc((width/4)*(height/4)*4):NULL;
+        if(!tmp0 || (levels>1 && !tmp1)) {
+            free(tmp0);free(tmp1);
+            if(staging) linearFree(staging);
+            C3D_TexDelete(texture);free(texture);return NULL;
+        }
+        const unsigned int *parent=pixels;
+        unsigned int offset=base_size;
+        for(unsigned int level=1;level<=levels;++level) {
+            unsigned int pw=width>>(level-1),ph=height>>(level-1);
+            unsigned int *child=(level&1)?tmp0:tmp1;
+            downsample_tiled_rgba8(parent,pw,ph,child,format_kind==2);
+            unsigned int count=(pw/2)*(ph/2);
+            pack_tiled_level(child,dst+offset,count,format_kind);
+            offset+=count*bpp;
+            parent=child;
+        }
+        free(tmp0);free(tmp1);
+    }
+    C3D_TexSetFilter(texture,GPU_LINEAR,GPU_LINEAR);
+    if(levels) C3D_TexSetFilterMipmap(texture,trilinear?GPU_LINEAR:GPU_NEAREST);
+    C3D_TexSetWrap(texture,GPU_REPEAT,GPU_REPEAT);
+    if(use_vram) {
+        if(R_FAILED(GSPGPU_FlushDataCache(staging,total))) {
+            linearFree(staging);C3D_TexDelete(texture);free(texture);return NULL;
+        }
+        if(n3ds_gpu_frame_counter()>0 && pending_vram_count<PENDING_VRAM_MAX) {
+            pending_vram[pending_vram_count].staging=staging;
+            pending_vram[pending_vram_count].dst=texture->data;
+            pending_vram[pending_vram_count].total=total;
+            ++pending_vram_count;
+        } else {
+            C3D_SyncTextureCopy((u32 *)staging,0,(u32 *)texture->data,0,total,8);
+            linearFree(staging);
+        }
+        vram_texture_bytes+=total;++vram_texture_count;
+    } else {
+        if(R_FAILED(GSPGPU_FlushDataCache(texture->data,total))) {
+            C3D_TexDelete(texture);free(texture);return NULL;
+        }
+    }
+    return texture;
+}
 void *n3ds_gpu_texture_create_two_mips(const unsigned int *pixels,unsigned int width,unsigned int height)
 {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_TEXTURE); return n3ds_gpu_texture_create_mips(pixels,width,height,1); }
@@ -517,6 +697,7 @@ int n3ds_gpu_texture_barrier(void)
     /* No CPU vertex data is submitted by this barrier. Flushing all linear
      * memory here can overwrite GPU-written scanout buffers with stale data. */
     C3D_FrameEnd(GX_CMDLIST_FLUSH);
+    texture_vram_drain_sync();
     return 1;
 }
 void n3ds_gpu_texture_destroy(void *resource)
@@ -538,6 +719,19 @@ void n3ds_gpu_texture_destroy(void *resource)
     for(unsigned int i=0;i<font_texture_count;++i) if(resource==font_textures+i) {
         if(!font_leased[i])abort();font_leased[i]=0;return;
     }
+    C3D_Tex *tex=resource;
+    if(C3D_TexGetType(tex)==GPU_TEX_2D && tex->data && texture_addr_vram(tex->data)) {
+        for(unsigned int k=0;k<pending_vram_count;++k) {
+            if(pending_vram[k].dst==tex->data) {
+                linearFree(pending_vram[k].staging);
+                pending_vram[k]=pending_vram[--pending_vram_count];
+                break;
+            }
+        }
+        unsigned int total=C3D_TexCalcTotalSize(tex->size,tex->maxLevel);
+        vram_texture_bytes=total<vram_texture_bytes?vram_texture_bytes-total:0;
+        if(vram_texture_count) --vram_texture_count;
+    }
     C3D_TexDelete(resource);
     free(resource);
 }
@@ -545,6 +739,7 @@ unsigned int n3ds_gpu_texture_checksum(void *resource)
 {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_TEXTURE);
     C3D_Tex *texture = resource;
+    if(!texture || (C3D_TexGetType(texture)==GPU_TEX_2D && texture_addr_vram(texture->data))) return 0;
     unsigned int hash = 2166136261U;
     unsigned int faces=C3D_TexGetType(texture)==GPU_TEX_CUBE_MAP?6:1;
     for(unsigned int face=0;face<faces;++face) {
@@ -559,7 +754,7 @@ void *n3ds_gpu_texture_plasma(void *resource,unsigned int available)
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_TEXTURE);
     C3D_Tex *source=resource;unsigned int identity=n3ds_gpu_texture_content_id(resource),slot=PLASMA_TEXTURE_SLOTS;
     if(!initialized || !identity || !source || C3D_TexGetType(source)!=GPU_TEX_2D || source->fmt!=GPU_RGBA8 ||
-       source->size!=(unsigned int)source->width*source->height*4) return NULL;
+       texture_addr_vram(source->data) || source->size!=(unsigned int)source->width*source->height*4) return NULL;
     for(unsigned int i=0;i<PLASMA_TEXTURE_SLOTS;++i) {
         if(plasma_textures[i].owner==source && plasma_textures[i].identity==identity) return plasma_textures[i].resource;
         if(!plasma_textures[i].resource && slot==PLASMA_TEXTURE_SLOTS) slot=i;

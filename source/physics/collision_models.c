@@ -1,4 +1,7 @@
 /* New3DS integration additions by Kevin Boggs. */
+#ifdef HALO_N3DS
+#define HALO_N3DS_INLINE_DATUM 1
+#endif
 /*
 COLLISION_MODELS.C
 */
@@ -225,6 +228,10 @@ boolean collision_model_test_vector(
 
 				if (collision_bsp->bsp3d.nodes.count > 0)
 				{
+#ifdef HALO_N3DS
+					if (layout && native_collision_node_reject_vector(&layout->bounds[slot], &instance->matrices[node_index], point, vector, result->bsp_result.t))
+						continue;
+#endif
 					real_matrix4x3 inverted_matrix;
 					real_point3d transformed_point;
 					real_vector3d transformed_vector;
@@ -372,6 +379,10 @@ boolean collision_model_get_features_in_sphere(
 				if (collision_bsp->bsp3d.nodes.count > 0)
 				{
 					matrix = &instance->matrices[i];
+#ifdef HALO_N3DS
+					if (layout && native_collision_node_reject_sphere(&layout->bounds[slot], matrix, center, radius))
+						continue;
+#endif
 					native_collision_inverse(matrix, &inverted_matrix);
 					matrix4x3_transform_point(&inverted_matrix, center, &transformed_center);
 

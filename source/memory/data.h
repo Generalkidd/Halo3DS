@@ -75,8 +75,22 @@ static inline void *n3ds_datum_get_checked(struct data_array *data,long index)
     void *result=n3ds_datum_lookup(data,index);
     return result?result:datum_get(data,index);
 }
+static inline void *n3ds_datum_try_and_get_checked(struct data_array *data,long index)
+{
+    if(index==NONE) return NULL;
+    short identifier=(short)(index>>16),absolute=(short)index;
+    if(data && data->valid && (identifier || !data->identifier_zero_invalid)) {
+        if(absolute>=0 && absolute<data->maximum_count) {
+            struct datum_header *header=(struct datum_header *)((byte *)data->data+data->size*absolute);
+            if(header->identifier && (!identifier || identifier==header->identifier)) return header;
+        }
+        return NULL;
+    }
+    return datum_try_and_get(data,index);
+}
 #ifdef HALO_N3DS_INLINE_DATUM
 #define datum_get(data,index) n3ds_datum_get_checked((data),(index))
+#define datum_try_and_get(data,index) n3ds_datum_try_and_get_checked((data),(index))
 #endif
 #endif
 struct data_array *data_new(const char *name, short maximum_count, short size);

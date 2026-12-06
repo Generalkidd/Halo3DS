@@ -6,7 +6,7 @@
 void n3ds_log(const char *);
 static Thread worker;
 static LightEvent wake,complete;
-static int initialized,stop,worker_result,worker_core=-1;
+static int initialized,stop,worker_result,worker_core=-1,async_pending;
 static u32 saved_limit;
 static int changed_limit;
 static n3ds_range_function job;
@@ -55,8 +55,32 @@ void n3ds_parallel_initialize(void)
      * for validation: Azahar does not implement it and leaves arbitrary r0. */
     char message[160];snprintf(message,sizeof(message),"CPU WORKER: binding_core=%d active=%d; disjoint range jobs, synchronous lifetime fence",worker_core,worker!=NULL);n3ds_log(message);
 }
+/* Kevin Boggs: n3ds_parallel_can_async */
+int n3ds_parallel_can_async(void)
+{
+    return worker && worker_core==2;
+}
+/* Kevin Boggs: n3ds_parallel_join */
+int n3ds_parallel_join(void)
+{
+    if(!async_pending) return 1;
+    LightEvent_Wait(&complete);__sync_synchronize();
+    async_pending=0;
+    return worker_result;
+}
+/* Kevin Boggs: n3ds_parallel_start */
+int n3ds_parallel_start(n3ds_range_function function,void *context,unsigned int begin,unsigned int end)
+{
+    if(!worker || worker_core!=2 || !function || begin>=end) return 0;
+    if(async_pending) n3ds_parallel_join();
+    job=function;job_context=context;job_begin=begin;job_end=end;
+    async_pending=1;
+    __sync_synchronize();LightEvent_Signal(&wake);
+    return 1;
+}
 void n3ds_parallel_shutdown(void)
 {
+    if(async_pending) n3ds_parallel_join();
     if(worker) {
         Handle handle=threadGetHandle(worker);
         stop=1;__sync_synchronize();LightEvent_Signal(&wake);
@@ -67,6 +91,7 @@ void n3ds_parallel_shutdown(void)
 }
 int n3ds_parallel_range(n3ds_range_function function,void *context,unsigned int count,unsigned int minimum,unsigned int category)
 {
+    if(async_pending) n3ds_parallel_join();
     /* Original/shared-system-core scheduling is expensive for short jobs.
      * Measured 4097-vertex poses benefit; 256/1025-vertex poses and eight
      * audio packets do not. Keep the common small batches local. */

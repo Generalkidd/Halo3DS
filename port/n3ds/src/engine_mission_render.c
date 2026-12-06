@@ -495,6 +495,7 @@ static int prepare(void)
     /* Cinematic-only BSPs (including the Maw finale) legitimately have no
      * opaque world surfaces. Objects, skies and effects still render below. */
     loaded_bsp=bsp; loaded_generation=n3ds_engine_cache_generation();
+    {extern void n3ds_engine_texture_prewarm_bsp(long); n3ds_engine_texture_prewarm_bsp(bsp->lightmap_group.index);}
     snprintf(message,sizeof(message),"MISSION RENDER: batches=%ld triangles=%ld unsupported=%ld; opaque BSP plus original object pass",count,triangles,excluded);
     n3ds_log(message);
     snprintf(message,sizeof(message),"BSP WATER PREPARED: materials=%ld triangles=%ld; original transparent queue",water_batches,water_triangles);n3ds_log(message);
@@ -666,7 +667,8 @@ int n3ds_engine_mission_render(long unit_index,long time)
     n3ds_render_objects_with_environment(draw_mission_environment,&window);
     stamp[3]=n3ds_engine_ticks();stamp[2]=stamp[3]-mission_environment_ticks;
     long long effect_stamp=stamp[3],effect_next;
-    n3ds_decals_draw_visible();
+    int original_effects=n3ds_input_platform_original_model();
+    if(!original_effects) n3ds_decals_draw_visible();
     render_particles();
     effect_next=n3ds_engine_ticks();effect_profile[0]+=effect_next-effect_stamp;effect_stamp=effect_next;
     particle_systems_render();
@@ -676,7 +678,7 @@ int n3ds_engine_mission_render(long unit_index,long time)
     effect_next=n3ds_engine_ticks();effect_profile[2]+=effect_next-effect_stamp;effect_stamp=effect_next;
     n3ds_transparent_draw_queued();
     extern void rasterizer_lens_flares_draw(void);
-    rasterizer_lens_flares_draw();
+    if(!original_effects) rasterizer_lens_flares_draw();
     stamp[4]=n3ds_engine_ticks();
     effect_profile[3]+=stamp[4]-effect_stamp;
     view_cost[0]+=stamp[2]-stamp[1];view_cost[1]+=stamp[3]-stamp[2];view_cost[2]+=stamp[4]-stamp[3];

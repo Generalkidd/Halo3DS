@@ -25,7 +25,6 @@ static class InstallCli
             return 2;
         }
         string source=args[1], destination=args[2], extra=args.Length==4?args[3]:null;
-        string temporary=null;
         try
         {
             destination=Installer.NormalizeDestination(destination);
@@ -38,14 +37,15 @@ static class InstallCli
             Loading.Find(files,extra,destination);
             Console.WriteLine("Xbox source preflight passed: "+names.Count+" supported maps and HUD data.");
             if(args[0]=="--validate") return 0;
-            temporary=Path.Combine(Path.GetTempPath(),"halo3ds-xbox-launcher-"+Guid.NewGuid().ToString("N")+".3dsx");
+            byte[] executable;
             using(Stream resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("HaloSetup.Halo3DS.3dsx"))
+            using(var memory=new MemoryStream())
             {
                 Data.Require(resource!=null,"The Xbox 3DS launcher is missing from setup.");
-                using(var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-                { byte[] buffer=new byte[65536];int read;while((read=resource.Read(buffer,0,buffer.Length))>0)output.Write(buffer,0,read); }
+                resource.CopyTo(memory);
+                executable=memory.ToArray();
             }
-            var result=Installer.Run(new SetupOptions(source,destination,temporary,extra),new Progress());
+            var result=Installer.Run(new SetupOptions(source,destination,"",extra,false,null,executable),new Progress());
             Console.WriteLine("Xbox installation complete: "+result.Prepared+" maps prepared at "+result.Destination);
             return 0;
         }
@@ -53,10 +53,6 @@ static class InstallCli
         {
             Console.Error.WriteLine("Xbox installation failed: "+error.Message);
             return 1;
-        }
-        finally
-        {
-            if(temporary!=null && File.Exists(temporary)) File.Delete(temporary);
         }
     }
 }

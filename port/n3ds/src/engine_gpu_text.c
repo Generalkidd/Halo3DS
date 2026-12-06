@@ -24,6 +24,11 @@ static int dirty;
 void n3ds_log(const char *message);
 long long n3ds_engine_ticks(void);
 static int point_sampled,wrapped;
+static int text_state_valid;
+static float text_state_width,text_state_height;
+static unsigned int text_state_tint;
+/* Kevin Boggs: n3ds_gpu_text_invalidate_state */
+void n3ds_gpu_text_invalidate_state(void) { text_state_valid=0; }
 static C3D_Tex touch_texture;
 static int touch_ready;
 static unsigned int touch_revision;
@@ -78,7 +83,7 @@ void n3ds_gpu_text_dispose(void)
     if(program_ready) shaderProgramFree(&program);
     if(shader) DVLB_Free(shader);
     linearFree(stream); stream=NULL; shader=NULL; program_ready=0; used=0;
-    projection_width=projection_height=0;
+    projection_width=projection_height=0; text_state_valid=0;
 }
 /* Map-owned copied HUD images may sit between large freed tag blocks. Fixed
  * text streams/shaders remain allocated; these images are recreated lazily. */
@@ -107,17 +112,26 @@ int n3ds_gpu_text_initialize(void)
 fail: n3ds_gpu_text_dispose(); return 0;
 }
 void n3ds_gpu_text_frame_begin(void) {
-    N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_STATE); used=0;dirty=0; n3ds_gpu_hud_frame_begin(); }
+    N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_STATE); used=0;dirty=0; text_state_valid=0; n3ds_gpu_hud_frame_begin(); }
 void n3ds_gpu_text_flush(void)
 {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_STATE); if(dirty && used) {GSPGPU_FlushDataCache(stream,used*sizeof(*stream));++flushes;}dirty=0; }
 int n3ds_gpu_text_begin(float width,float height,unsigned int tint,int point,int wrap)
 {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_STATE);
-    long long stamp=n3ds_engine_ticks();
     if(!program_ready || width<=0 || height<=0) return 0;
 
     point_sampled=point; wrapped=wrap;
+    if(text_state_valid && width==text_state_width && height==text_state_height) {
+        if(tint!=text_state_tint) {
+            C3D_TexEnvColor(C3D_GetTexEnv(0),tint);
+            text_state_tint=tint;
+        }
+        return 1;
+    }
+#ifndef HALO_N3DS_STRIP_DIAGNOSTICS
+    long long stamp=n3ds_engine_ticks();
+#endif
     C3D_BindProgram(&program);
     /* Projection depends only on logical screen dimensions, not each glyph.
      * Always upload it because another material may have used the registers. */
@@ -139,40 +153,60 @@ int n3ds_gpu_text_begin(float width,float height,unsigned int tint,int point,int
     C3D_DepthTest(false,GPU_ALWAYS,GPU_WRITE_COLOR & ~GPU_WRITE_ALPHA);
     C3D_CullFace(GPU_CULL_NONE); C3D_AlphaTest(false,GPU_ALWAYS,0);
     C3D_StencilTest(false,GPU_ALWAYS,0,255,255);
+    text_state_valid=1;text_state_width=width;text_state_height=height;text_state_tint=tint;
+#ifndef HALO_N3DS_STRIP_DIAGNOSTICS
     n3ds_gpu_hud_profile_add(2,n3ds_engine_ticks()-stamp);
+#endif
     return 1;
 }
 static int text_draw(const struct native_text_vertex *vertices,unsigned int quads,int offscreen)
 {
+#ifndef HALO_N3DS_STRIP_DIAGNOSTICS
     long long stamp=n3ds_engine_ticks();
-    static const unsigned int order[6]={0,1,2,0,2,3};
+#endif
     C3D_Tex *texture=n3ds_gpu_texture_bound(0);
     if(!quads || quads>TEXT_VERTICES/6 || !texture || !stream || used>TEXT_VERTICES-quads*6) return 0;
     unsigned int count=quads*6;
-    u32 saved_sampler=texture->param;
-    /* Glyph upload may have replaced the resource after text_begin. */
-    C3D_TexSetFilter(texture,point_sampled?GPU_NEAREST:GPU_LINEAR,point_sampled?GPU_NEAREST:GPU_LINEAR);
-    C3D_TexSetWrap(texture,wrapped==2?GPU_CLAMP_TO_BORDER:wrapped?GPU_REPEAT:GPU_CLAMP_TO_EDGE,wrapped==2?GPU_CLAMP_TO_BORDER:wrapped?GPU_REPEAT:GPU_CLAMP_TO_EDGE);
-    n3ds_gpu_texture_bind(0,texture);
-    for(unsigned int i=0;i<count;++i) {
-        stream[used+i]=vertices[(i/6)*4+order[i%6]];
-        float *p=stream[used+i].position;
-        if(!offscreen && hud_layout==1) {p[0]=16+p[0]*1.8f;p[1]=16+p[1]*1.8f;}
-        else if(!offscreen && hud_layout==2) {p[0]=624+(p[0]-640)*2;p[1]=16+p[1]*2;}
-        else if(!offscreen && hud_layout==3) {p[0]=320+(p[0]-sensor_x)*sensor_scale;p[1]=236+(p[1]-sensor_y)*sensor_scale;}
+    u32 saved_sampler=0;
+    if(wrapped==2) {
+        saved_sampler=texture->param;
+        C3D_TexSetFilter(texture,point_sampled?GPU_NEAREST:GPU_LINEAR,point_sampled?GPU_NEAREST:GPU_LINEAR);
+        C3D_TexSetWrap(texture,GPU_CLAMP_TO_BORDER,GPU_CLAMP_TO_BORDER);
+        n3ds_gpu_texture_bind(0,texture);
+    } else {
+        unsigned int sflags=(point_sampled?(NATIVE_SAMPLER_MAG_POINT|NATIVE_SAMPLER_MIN_POINT):0u)|
+            (wrapped?0u:(NATIVE_SAMPLER_CLAMP_U|NATIVE_SAMPLER_CLAMP_V));
+        n3ds_gpu_texture_bind_sampler(0,texture,sflags);
+    }
+    for(unsigned int q=0;q<quads;++q) {
+        const struct native_text_vertex *src=vertices+q*4;
+        struct native_text_vertex *dst=stream+used+q*6;
+        dst[0]=src[0];dst[1]=src[1];dst[2]=src[2];
+        dst[3]=src[0];dst[4]=src[2];dst[5]=src[3];
+        if(!offscreen && hud_layout) {
+            for(int k=0;k<6;++k) {
+                float *p=dst[k].position;
+                if(hud_layout==1) {p[0]=16+p[0]*1.8f;p[1]=16+p[1]*1.8f;}
+                else if(hud_layout==2) {p[0]=624+(p[0]-640)*2;p[1]=16+p[1]*2;}
+                else if(hud_layout==3) {p[0]=320+(p[0]-sensor_x)*sensor_scale;p[1]=236+(p[1]-sensor_y)*sensor_scale;}
+            }
+        }
     }
     if(n3ds_gpu_frame_active()) {dirty=1;++deferred;}
     else {GSPGPU_FlushDataCache(stream+used,count*sizeof(*stream));++immediate;}
     if(!n3ds_gpu_vertex_buffer_bind(stream,sizeof(*stream),3,0x210)) {
-        texture->param=saved_sampler; n3ds_gpu_texture_bind(0,texture); return 0;
+        if(wrapped==2) { texture->param=saved_sampler; n3ds_gpu_texture_bind(0,texture); }
+        return 0;
     }
     C3D_DrawArrays(GPU_TRIANGLES,used,count);
     if(!offscreen && n3ds_gpu_overlay_other_begin()) {C3D_DrawArrays(GPU_TRIANGLES,used,count);n3ds_gpu_overlay_other_end();}
     used+=count;
-    /* DrawArrays has emitted the sampler state. Do not change how another
-     * material samples this shared texture after the text pass. */
-    texture->param=saved_sampler; n3ds_gpu_texture_bind(0,texture);
+    if(wrapped==2) {
+        texture->param=saved_sampler; n3ds_gpu_texture_bind(0,texture);
+    }
+#ifndef HALO_N3DS_STRIP_DIAGNOSTICS
     n3ds_gpu_hud_profile_add(3,n3ds_engine_ticks()-stamp);
+#endif
     return 1;
 }
 
@@ -183,10 +217,15 @@ int n3ds_gpu_text_draw_many(const struct native_text_vertex *v,unsigned int quad
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_IMMEDIATE);return text_draw(v,quads,0);}
 int n3ds_gpu_text_offscreen_draw(const struct native_text_vertex v[4]) {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_IMMEDIATE);return text_draw(v,1,1);}
+/* Kevin Boggs: n3ds_gpu_text_offscreen_draw_many */
+int n3ds_gpu_text_offscreen_draw_many(const struct native_text_vertex *v,unsigned int quads) {
+    N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_IMMEDIATE);return text_draw(v,quads,1);}
 int n3ds_gpu_text_offscreen_begin(float width,float height)
 {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_STATE);
+    text_state_valid=0;
     if(!n3ds_gpu_text_begin(width,height,0xffffffff,0,2)) return 0;
+    text_state_valid=0;
     C3D_Mtx projection;Mtx_Ortho(&projection,0,width,0,height,0,1,true);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,matrix_location,&projection);
     return 1;

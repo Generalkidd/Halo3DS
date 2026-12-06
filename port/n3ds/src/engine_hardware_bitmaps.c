@@ -10,7 +10,7 @@
 
 enum { BITMAP_SLOTS=64, RETIRED_SLOTS=256, BITMAP_BUDGET=4*1024*1024 };
 struct native_bitmap { struct bitmap_data *owner; void *resource; unsigned int bytes; short width,height,format; };
-struct retired_bitmap { void *resource; unsigned int bytes; };
+struct retired_bitmap { void *resource; unsigned int bytes; unsigned int retire_frame; };
 static struct native_bitmap bitmaps[BITMAP_SLOTS];
 static struct retired_bitmap retired[RETIRED_SLOTS];
 static unsigned int live_count,retired_count,total_bytes;
@@ -40,6 +40,18 @@ void *n3ds_dynamic_bitmap_resource(const struct bitmap_data *bitmap)
 int n3ds_dynamic_bitmaps_collect(void)
 {
     if(!retired_count) return 1;
+    unsigned int cur=n3ds_gpu_frame_counter();
+    unsigned int kept=0;
+    for(unsigned int i=0;i<retired_count;++i) {
+        if(cur==0u || (unsigned int)(cur-retired[i].retire_frame)>=2u) {
+            n3ds_gpu_texture_destroy(retired[i].resource);
+            total_bytes-=retired[i].bytes;
+        } else {
+            retired[kept++]=retired[i];
+        }
+    }
+    retired_count=kept;
+    if(retired_count<RETIRED_SLOTS-2 && total_bytes<=BITMAP_BUDGET-256u*1024u) return 1;
     if(!n3ds_gpu_texture_barrier()) return 0;
     for(unsigned int i=0;i<retired_count;++i) {
         n3ds_gpu_texture_destroy(retired[i].resource);
@@ -130,7 +142,7 @@ int n3ds_dynamic_bitmap_update(struct bitmap_data *bitmap)
         n3ds_gpu_texture_create(pixels,width,height); free(pixels);
     if(!resource) return update_failed("gpu-texture",entry);
     old=entry->resource;
-    retired[retired_count++]=(struct retired_bitmap){old,entry->bytes};
+    retired[retired_count++]=(struct retired_bitmap){old,entry->bytes,n3ds_gpu_frame_counter()};
     total_bytes+=entry->bytes; entry->resource=resource; bitmap->hardware_format=resource;
     /* Original text code binds once, then modifies its atlas while drawing. */
     for(unsigned int stage=0;stage<3;++stage)
@@ -151,7 +163,7 @@ void rasterizer_bitmap_delete(struct bitmap_data *bitmap)
     assert(retired_count<RETIRED_SLOTS);
     for(unsigned int stage=0;stage<3;++stage)
         if(n3ds_gpu_texture_bound(stage)==entry->resource) n3ds_gpu_texture_bind(stage,NULL);
-    retired[retired_count++]=(struct retired_bitmap){entry->resource,entry->bytes};
+    retired[retired_count++]=(struct retired_bitmap){entry->resource,entry->bytes,n3ds_gpu_frame_counter()};
     bitmap->hardware_format=NULL; memset(entry,0,sizeof(*entry)); --live_count;
     /* CPU bitmap storage may now be freed; retired versions hold no owner pointer. */
 }

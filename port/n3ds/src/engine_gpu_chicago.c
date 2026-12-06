@@ -24,7 +24,7 @@ static int hologram_ready,hologram_projection,hologram_screen;
 static DVLB_s *shader;
 static shaderProgram_s program;
 static int ready,location;
-static struct {DVLB_s *binary;shaderProgram_s program;int ready,projection,bone,uv;} transform_programs[2];
+static struct {DVLB_s *binary;shaderProgram_s program;int ready,projection,bone,uv,fade_dir;} transform_programs[2];
 static struct native_chicago_vertex *stream;
 static unsigned int used;
 #ifdef HALO_N3DS_RENDER_COMMANDS
@@ -117,7 +117,9 @@ int n3ds_gpu_chicago_initialize(void)
         transform_programs[i].projection=shaderInstanceGetUniformLocation(v,"projection");
         transform_programs[i].bone=shaderInstanceGetUniformLocation(v,"bone");
         transform_programs[i].uv=shaderInstanceGetUniformLocation(v,"uv_rows");
-        if(transform_programs[i].projection<0 || transform_programs[i].bone<0 || transform_programs[i].uv<0) goto fail;
+        transform_programs[i].fade_dir=shaderInstanceGetUniformLocation(v,"fade_dir");
+        if(transform_programs[i].projection<0 || transform_programs[i].bone<0 ||
+           transform_programs[i].uv<0 || transform_programs[i].fade_dir<0) goto fail;
     }
     return 1;
 fail: n3ds_gpu_chicago_dispose(); return 0;
@@ -152,6 +154,21 @@ static int wrap(int x,int size,int clamped)
 {
     return clamped?(x<0?0:x>=size?size-1:x):((x%size)+size)%size;
 }
+/* Kevin Boggs: read_texel_rgba8 */
+static inline unsigned int read_texel_rgba8(const C3D_Tex *t,unsigned int idx)
+{
+    if(t->fmt==GPU_RGB565) {
+        unsigned int p=((const unsigned short *)t->data)[idx];
+        unsigned int r=((p>>11)&31u)*255u/31u,g=((p>>5)&63u)*255u/63u,b=(p&31u)*255u/31u;
+        return (r<<24)|(g<<16)|(b<<8)|255u;
+    }
+    if(t->fmt==GPU_RGBA5551) {
+        unsigned int p=((const unsigned short *)t->data)[idx];
+        unsigned int r=((p>>11)&31u)*255u/31u,g=((p>>6)&31u)*255u/31u,b=((p>>1)&31u)*255u/31u,a=(p&1u)?255u:0u;
+        return (r<<24)|(g<<16)|(b<<8)|a;
+    }
+    return ((const unsigned int *)t->data)[idx];
+}
 static void sample(const C3D_Tex *t,float u,float v,int point,int cu,int cv,float result[4])
 {
     float x=u*t->width-(point?0:.5f),y=v*t->height-(point?0:.5f);
@@ -159,9 +176,13 @@ static void sample(const C3D_Tex *t,float u,float v,int point,int cu,int cv,floa
     for(int c=0;c<4;++c) result[c]=0;
     for(int j=0;j<(point?1:2);++j) for(int i=0;i<(point?1:2);++i) {
         int tx=wrap(ix+i,t->width,cu),ty=t->height-1-wrap(iy+j,t->height,cv);
-        unsigned int texel=((const unsigned int *)t->data)[tiled_offset(tx,ty,t->width)];
+        unsigned int texel=read_texel_rgba8(t,tiled_offset(tx,ty,t->width));
         float weight=point?1:(i?fx:1-fx)*(j?fy:1-fy);
-        for(int c=0;c<4;++c) result[c]+=((texel>>(24-c*8))&255)*(weight/255.f);
+        float s=weight*(1.f/255.f);
+        result[0]+=((texel>>24)&255)*s;
+        result[1]+=((texel>>16)&255)*s;
+        result[2]+=((texel>>8)&255)*s;
+        result[3]+=(texel&255)*s;
     }
 }
 static void *bake_material(const struct native_generic_material *m,const float bounds[4],int meter)
@@ -206,7 +227,9 @@ static void *bake_material(const struct native_generic_material *m,const float b
     C3D_Tex *t=&baked[slot];
     /* PICA requires an 8x8 texture. Shade generic materials on a coarser
      * grid, then expand each sample; model meters retain their full grid. */
-    unsigned int samples=(meter==1 || meter==3)?BAKE_SIZE:NATIVE_GENERIC_SAMPLE_SIZE;
+    extern int n3ds_input_platform_original_model(void);
+    int og_original_bake=n3ds_input_platform_original_model() && meter!=1 && meter!=3;
+    unsigned int samples=(meter==1 || meter==3)?BAKE_SIZE:(og_original_bake?4u:NATIVE_GENERIC_SAMPLE_SIZE);
     bake_texels+=samples*samples;
     unsigned int block=BAKE_SIZE/samples;
     int shield=n3ds_generic_shield(m);
@@ -219,17 +242,17 @@ static void *bake_material(const struct native_generic_material *m,const float b
             const float *a=m->transform[i][0],*b=m->transform[i][1];
             float tu=a[0]*u+a[1]*v+a[3],tv=b[0]*u+b[1]*v+b[3];
             if(meter==2) {
-                const C3D_Tex *source=m->textures[i];int point=m->point[i];
+                const C3D_Tex *source=m->textures[i];int point=m->point[i] || og_original_bake;
                 float sx=tu*source->width-(point?0:.5f),sy=tv*source->height-(point?0:.5f);
                 int ix=(int)floorf(sx),iy=(int)floorf(sy);float fx=sx-ix,fy=sy-iy;
                 for(int y=0;y<(point?1:2);++y) for(int x=0;x<(point?1:2);++x) {
                     int tx=wrap(ix+x,source->width,m->clamp_u[i]);
                     int ty=source->height-1-wrap(iy+y,source->height,m->clamp_v[i]);
-                    unsigned int pixel=((const unsigned int *)source->data)[tiled_offset(tx,ty,source->width)];
+                    unsigned int pixel=read_texel_rgba8(source,tiled_offset(tx,ty,source->width));
                     float weight=point?1:(x?fx:1-fx)*(y?fy:1-fy);
                     texels[i][3]+=(pixel&255)*(weight/255.f);
                 }
-            } else sample(m->textures[i],tu,tv,m->point[i],m->clamp_u[i],m->clamp_v[i],texels[i]);
+            } else sample(m->textures[i],tu,tv,m->point[i] || og_original_bake,m->clamp_u[i],m->clamp_v[i],texels[i]);
         }
         if(meter==2) {
             const float alpha[4]={texels[0][3],texels[1][3],texels[2][3],texels[3][3]};
@@ -317,6 +340,7 @@ int n3ds_gpu_effect_layer_draw(struct native_chicago_vertex *vertices,unsigned i
             (i?0:NATIVE_SAMPLER_PROJECTIVE);
         if(!n3ds_gpu_texture_bind_sampler(i,original[1-i],override)) return 0;
     }
+    extern void n3ds_gpu_text_invalidate_state(void); n3ds_gpu_text_invalidate_state();
     C3D_BindProgram(&program);C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,location,&projection);
     C3D_AttrInfo *attributes=C3D_GetAttrInfo();AttrInfo_Init(attributes);
     AttrInfo_AddLoader(attributes,0,GPU_FLOAT,3);
@@ -398,7 +422,8 @@ static int chicago_command_prepare(struct native_chicago_command *p,
        vertex_count>(unsigned int)(stream+used-vertices))) ||
        !n3ds_gpu_world_projection((float *)&p->projection)) return 0;
     if(gpu_vertices && (!rows || !uv_rows || !nodes || nodes>28 || skinned<0 || skinned>1 ||
-        m->vertex_fade || m->meter || m->vertex_color || m->generic_lit_lerp || m->shield_mask)) return 0;
+        (m->vertex_fade && (m->vertex_fade!=2 || m->fade_mode<1 || m->fade_mode>2)) ||
+        m->meter || m->vertex_color || m->generic_lit_lerp || m->shield_mask)) return 0;
     if(m->sky && !n3ds_gpu_sky_projection((float *)&p->projection)) return 0;
     if((relative || gpu_vertices) && !m->sky && !n3ds_gpu_model_projection((float *)&p->projection,p->origin))return 0;
     for(unsigned int i=0;i<index_count;++i) if(indices[i]>=vertex_count) return 0;
@@ -424,17 +449,35 @@ static int chicago_command_execute_draw(const struct native_chicago_command *p,c
     unsigned int index_count=p->count,nodes=p->nodes;
     int skinned=p->skinned;
     if(gpu_vertices) {
+        extern void n3ds_gpu_text_invalidate_state(void); n3ds_gpu_text_invalidate_state();
         C3D_BindProgram(&transform_programs[skinned].program);
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,transform_programs[skinned].projection,&p->projection);
-        for(unsigned int i=0;i<nodes*3;++i) C3D_FVUnifSet(GPU_VERTEX_SHADER,transform_programs[skinned].bone+i,rows[i*4],rows[i*4+1],rows[i*4+2],rows[i*4+3]-p->origin[i%3]);
+        {
+            float ox=p->origin[0],oy=p->origin[1],oz=p->origin[2];
+            C3D_FVec *dst=C3D_FVUnifWritePtr(GPU_VERTEX_SHADER,transform_programs[skinned].bone,nodes*3);
+            const float *r=rows;
+            for(unsigned int n=0;n<nodes;++n,r+=12,dst+=3) {
+                dst[0].x=r[0]; dst[0].y=r[1]; dst[0].z=r[2]; dst[0].w=r[3]-ox;
+                dst[1].x=r[4]; dst[1].y=r[5]; dst[1].z=r[6]; dst[1].w=r[7]-oy;
+                dst[2].x=r[8]; dst[2].y=r[9]; dst[2].z=r[10]; dst[2].w=r[11]-oz;
+            }
+        }
         for(int i=0;i<6;++i) {
             const float *v=uv_rows+i*4;
             C3D_FVUnifSet(GPU_VERTEX_SHADER,transform_programs[skinned].uv+i,v[0],v[1],0,v[3]);
+        }
+        if(m->vertex_fade==2 && (m->fade_mode==1 || m->fade_mode==2)) {
+            float f=m->fade;
+            C3D_FVUnifSet(GPU_VERTEX_SHADER,transform_programs[skinned].fade_dir,
+                m->fade_dir[0]*f,m->fade_dir[1]*f,m->fade_dir[2]*f,m->fade_mode==1?f:0.f);
+        } else {
+            C3D_FVUnifSet(GPU_VERTEX_SHADER,transform_programs[skinned].fade_dir,0.f,0.f,0.f,1.f);
         }
         C3D_AttrInfo *a=C3D_GetAttrInfo();AttrInfo_Init(a);
         AttrInfo_AddLoader(a,0,GPU_FLOAT,3);AttrInfo_AddLoader(a,1,GPU_FLOAT,3);AttrInfo_AddLoader(a,2,GPU_FLOAT,2);
         if(skinned) AttrInfo_AddLoader(a,3,GPU_FLOAT,4);
     } else {
+    extern void n3ds_gpu_text_invalidate_state(void); n3ds_gpu_text_invalidate_state();
     C3D_BindProgram(&program);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,location,&p->projection);
     C3D_AttrInfo *attributes=C3D_GetAttrInfo(); AttrInfo_Init(attributes);

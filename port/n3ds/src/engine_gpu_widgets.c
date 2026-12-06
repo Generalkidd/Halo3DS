@@ -141,6 +141,8 @@ int n3ds_gpu_widget_draw(const struct native_widget_vertex vertices[4],int world
     } else {
         Mtx_OrthoTilt(&projection,0,width,height,0,0,1,true);
     }
+    extern void n3ds_gpu_text_invalidate_state(void);
+    n3ds_gpu_text_invalidate_state();
     C3D_BindProgram(&program);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,matrix_location,&projection);
     C3D_AttrInfo *attributes=C3D_GetAttrInfo();AttrInfo_Init(attributes);
@@ -216,7 +218,7 @@ static int effect_command_execute(const void *payload)
     unsigned int shader_flags=p->shader_flags,sampler_flags=p->sampler_flags,geometry_flags=p->geometry_flags;
     int packed=p->packed,blend=p->blend;
     int retained=effect_state_valid && effect_state_packed==packed;
-    if(!retained) C3D_BindProgram(packed?&packed_program:&program);
+    if(!retained) { extern void n3ds_gpu_text_invalidate_state(void); n3ds_gpu_text_invalidate_state(); C3D_BindProgram(packed?&packed_program:&program); }
     if(!retained || memcmp(&effect_projection,&projection,sizeof(projection))) C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,packed?packed_matrix:matrix_location,&projection);
     effect_projection=projection;
     if(!retained) {

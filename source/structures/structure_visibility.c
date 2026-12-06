@@ -295,6 +295,7 @@ void n3ds_structure_visibility_cache_reset(void)
 {
     csmemset(native_visibility_view_cache,0,sizeof(native_visibility_view_cache));
 }
+extern int n3ds_input_platform_original_model(void);
 #endif
 static short portal_hull_from_portal(
 	short portal_index,
@@ -1551,37 +1552,56 @@ static void structure_visibility_traverse_cluster(
 		cluster_index,
 		TRUE);
 
-	if (!BIT_VECTOR_TEST_FLAG(render.visible_cluster_flags, cluster_index))
 	{
-		match_vassert(
-			"c:\\halo\\SOURCE\\structures\\structure_visibility.c",
-			0x3F5,
-			render.rendered_cluster_count < MAXIMUM_RENDERED_CLUSTERS,
-			"raise MAXIMUM_RENDERED_CLUSTERS");
-		match_assert(
-			"c:\\halo\\SOURCE\\structures\\structure_visibility.c",
-			0x3F8,
-			cluster_index>=0 && cluster_index<MAXIMUM_CLUSTERS_PER_STRUCTURE);
+		boolean already_visible = BIT_VECTOR_TEST_FLAG(render.visible_cluster_flags, cluster_index) != 0;
+		real_rectangle2d prev_bounds;
+		if (!already_visible)
+		{
+			match_vassert(
+				"c:\\halo\\SOURCE\\structures\\structure_visibility.c",
+				0x3F5,
+				render.rendered_cluster_count < MAXIMUM_RENDERED_CLUSTERS,
+				"raise MAXIMUM_RENDERED_CLUSTERS");
+			match_assert(
+				"c:\\halo\\SOURCE\\structures\\structure_visibility.c",
+				0x3F8,
+				cluster_index>=0 && cluster_index<MAXIMUM_CLUSTERS_PER_STRUCTURE);
 
-		structure_visibility_globals.rendered_cluster_indices[cluster_index] = render.rendered_cluster_count++;
-		rendered_cluster = rendered_cluster_get(structure_visibility_globals.rendered_cluster_indices[cluster_index]);
-		rendered_cluster->cluster_index = cluster_index;
-		rendered_cluster->clip_bounds = *global_null_rectangle2d;
-	}
-	else
-	{
-		rendered_cluster = rendered_cluster_get(
-			structure_visibility_globals.rendered_cluster_indices[cluster_index]);
-		match_assert(
-			"c:\\halo\\SOURCE\\structures\\structure_visibility.c",
-			0x403,
-			rendered_cluster->cluster_index==cluster_index);
-	}
+			structure_visibility_globals.rendered_cluster_indices[cluster_index] = render.rendered_cluster_count++;
+			rendered_cluster = rendered_cluster_get(structure_visibility_globals.rendered_cluster_indices[cluster_index]);
+			rendered_cluster->cluster_index = cluster_index;
+			rendered_cluster->clip_bounds = *global_null_rectangle2d;
+		}
+		else
+		{
+			rendered_cluster = rendered_cluster_get(
+				structure_visibility_globals.rendered_cluster_indices[cluster_index]);
+			match_assert(
+				"c:\\halo\\SOURCE\\structures\\structure_visibility.c",
+				0x403,
+				rendered_cluster->cluster_index==cluster_index);
+			prev_bounds = rendered_cluster->clip_bounds;
+		}
 
-	BIT_VECTOR_SET_FLAG(render.visible_cluster_flags, cluster_index, TRUE);
-	grow_clipping_rectangle_by_portal_hull(
-		&rendered_cluster->clip_bounds,
-		visible_region);
+		BIT_VECTOR_SET_FLAG(render.visible_cluster_flags, cluster_index, TRUE);
+		grow_clipping_rectangle_by_portal_hull(
+			&rendered_cluster->clip_bounds,
+			visible_region);
+#ifdef HALO_N3DS
+		if (already_visible && n3ds_input_platform_original_model() &&
+			rendered_cluster->clip_bounds.x0 >= prev_bounds.x0 - 0.02f &&
+			rendered_cluster->clip_bounds.x1 <= prev_bounds.x1 + 0.02f &&
+			rendered_cluster->clip_bounds.y0 >= prev_bounds.y0 - 0.02f &&
+			rendered_cluster->clip_bounds.y1 <= prev_bounds.y1 + 0.02f)
+		{
+			BIT_VECTOR_SET_FLAG(
+				structure_visibility_globals.visited_cluster_flags,
+				cluster_index,
+				FALSE);
+			return;
+		}
+#endif
+	}
 
 	{
 		real_argb_color const *color;
@@ -1851,15 +1871,28 @@ void n3ds_structure_visibility_compute(void)
     struct structure_bsp *bsp=global_structure_bsp_get();
     long bsp_tag=global_structure_bsp_tag_index_get();
     struct native_visibility_view_cache_entry *entry=NULL;
+    int og_original=n3ds_input_platform_original_model();
+    int og_approx_reuse=0;
     if(!debug_portals && native_portal_cache_enabled) for(int i=0;i<2;++i) {
         struct native_visibility_view_cache_entry *candidate=&native_visibility_view_cache[i];
         if(candidate->valid && candidate->bsp==bsp &&
             candidate->scenario_index==global_scenario_index && candidate->bsp_tag_index==bsp_tag &&
             candidate->frame_index<=render.frame_index && render.frame_index-candidate->frame_index<=1 &&
-            candidate->cluster_index==render.cluster_index && candidate->use_pvs==structures_use_pvs_for_vs &&
-            !csmemcmp(&candidate->camera,&render.camera,sizeof(render.camera)) &&
-            !csmemcmp(&candidate->frustum,&render.frustum,sizeof(render.frustum))) {
-            entry=candidate;break;
+            candidate->cluster_index==render.cluster_index && candidate->use_pvs==structures_use_pvs_for_vs) {
+            if(!csmemcmp(&candidate->camera,&render.camera,sizeof(render.camera)) &&
+               !csmemcmp(&candidate->frustum,&render.frustum,sizeof(render.frustum))) {
+                entry=candidate;break;
+            }
+            if(og_original && render.frame_index-candidate->frame_index==1 &&
+               candidate->camera.vertical_field_of_view==render.camera.vertical_field_of_view) {
+                real dx=render.camera.position.x-candidate->camera.position.x;
+                real dy=render.camera.position.y-candidate->camera.position.y;
+                real dz=render.camera.position.z-candidate->camera.position.z;
+                real dot=dot_product3d(&render.camera.forward,&candidate->camera.forward);
+                if(dx*dx+dy*dy+dz*dz<0.1225f && dot>0.9985f) {
+                    entry=candidate;og_approx_reuse=1;break;
+                }
+            }
         }
     }
     if(entry) {
@@ -1876,7 +1909,7 @@ void n3ds_structure_visibility_compute(void)
         }
         render.environment_surface_count=0;
         csmemset(render.environment_surface_flags,0,BIT_VECTOR_SIZE_IN_BYTES(bsp->surfaces.count));
-        entry->frame_index=render.frame_index;
+        if(!og_approx_reuse) entry->frame_index=render.frame_index;
     } else {
         structure_visibility_compute_internal(FALSE);
         struct native_visibility_view_cache_entry *save=&native_visibility_view_cache[render.scene_index&1];

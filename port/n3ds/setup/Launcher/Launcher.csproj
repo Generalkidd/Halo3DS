@@ -12,7 +12,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Halo3DS Setup</AssemblyName>
-    <Version>1.20.2</Version>
+    <Version>1.20.3</Version>
+    <Product>Halo3DS Setup</Product>
+    <Company>Halo3DS Contributors</Company>
+    <Description>Prepare a Nintendo 3DS or 2DS SD card from your own Xbox Halo game files.</Description>
+    <Copyright>Copyright (c) Halo3DS Contributors. Licensed under GPL-3.0 / MIT.</Copyright>
+    <ApplicationIcon>../Windows7/app.ico</ApplicationIcon>
     <ApplicationManifest>../App/app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>

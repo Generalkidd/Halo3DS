@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using HaloSetup;
 
 static class Tests
@@ -24,9 +25,14 @@ static class Tests
             if(args[0]=="package")
             {
                 var app=System.Reflection.Assembly.LoadFile(Path.GetFullPath(args[1]));
-                Check(app.ImageRuntimeVersion=="v2.0.50727","CLR 2 target");
+                Check(app.ImageRuntimeVersion=="v4.0.30319","CLR 4 target");
+                Check(IntPtr.Size==8,"64-bit x64 process");
+                var tfm=(System.Runtime.Versioning.TargetFrameworkAttribute)Attribute.GetCustomAttribute(app,typeof(System.Runtime.Versioning.TargetFrameworkAttribute));
+                Check(tfm!=null && tfm.FrameworkName==".NETFramework,Version=v4.7.2","target framework .NET 4.7.2");
                 var title=(System.Reflection.AssemblyTitleAttribute)Attribute.GetCustomAttribute(app,typeof(System.Reflection.AssemblyTitleAttribute));
                 Check(title.Title=="Halo3DS Setup - Windows 7","readable assembly title");
+                var company=(System.Reflection.AssemblyCompanyAttribute)Attribute.GetCustomAttribute(app,typeof(System.Reflection.AssemblyCompanyAttribute));
+                Check(company!=null && company.Company.Length>0,"assembly company metadata present");
                 using(var form=(System.Windows.Forms.Form)Activator.CreateInstance(app.GetType("HaloSetup.Windows7.SetupForm"),true))
                 {
                     Check(form.Text=="Halo3DS Setup "+app.GetName().Version.ToString(3)+" - Windows 7","readable window title");
@@ -35,7 +41,7 @@ static class Tests
                     Check(labels.Contains("Choose XISO...") && labels.Contains("Choose folder...") && labels.Contains("Browse..."),"readable browse buttons in compiled app");
                 }
                 foreach(var reference in app.GetReferencedAssemblies())
-                    Check(reference.Version.Major<=3,"legacy reference "+reference.FullName);
+                    Check(reference.Version.Major<=4,"framework 4 reference "+reference.FullName);
                 var resources=app.GetManifestResourceNames();
                 Check(resources.Length==4 && resources.Contains("HaloSetup.Source.zip") && resources.Contains("HaloSetup.Halo3DS.3dsx"),"only schemas, catalog, source and launcher embedded");
                 using(var resource=app.GetManifestResourceStream("HaloSetup.Halo3DS.3dsx"))Copy(resource,Path.Combine(root,"Halo3DS.3dsx"));
@@ -50,7 +56,7 @@ static class Tests
                 Check(Data.HashFile(archive)==Data.HashFile(args[2]),"legacy and modern archives are identical");
                 using(var cts=new CancellationTokenSource()) {
                     cts.Cancel();try {Textures.Current(args[1],archive,cts.Token);throw new Exception("Cancellation ignored");}
-                    catch(HaloSetup.OperationCanceledException){Pass("texture verification cancellation");}
+                    catch(OperationCanceledException){Pass("texture verification cancellation");}
                 }
                 using(var file=new FileStream(archive,FileMode.Open,FileAccess.ReadWrite)) {file.Position=file.Length-1;int value=file.ReadByte();file.Position--;file.WriteByte((byte)(value^1));}
                 Check(!Textures.Current(args[1],archive),"damaged texture payload rejected");
@@ -119,7 +125,12 @@ static class Tests
         using(var slice=new Xiso(bad).Files["ui.map"].Open()) { byte[] buffer=new byte[10];Check(slice.Read(buffer,0,10)==4 && slice.Read(buffer,0,10)==0,"XISO cannot read past entry"); }
         iso[0x11000]=1;File.WriteAllBytes(bad,iso);Reject("damaged tree",delegate { new Xiso(bad); });
         iso[0x11000]=0;Encoding.ASCII.GetBytes("../bad").CopyTo(iso,0x1100e);File.WriteAllBytes(bad,iso);Reject("unsafe XISO filename",delegate { new Xiso(bad); });
-        using(var cts=new CancellationTokenSource()){cts.Cancel();try{Data.HashFile(bad,cts.Token);throw new Exception("Cancellation ignored");}catch(HaloSetup.OperationCanceledException){Pass("hash cancellation");}}
+        using(var cts=new CancellationTokenSource()){cts.Cancel();try{Data.HashFile(bad,cts.Token);throw new Exception("Cancellation ignored");}catch(OperationCanceledException){Pass("hash cancellation");}}
+        string repA=Path.Combine(root,"replace-a.bin"),repB=Path.Combine(root,"replace-b.bin");
+        File.WriteAllText(repA,"first");LegacyFile.Move(repA,repB,true);
+        Check(!File.Exists(repA) && File.ReadAllText(repB)=="first","managed move creates new target");
+        File.WriteAllText(repA,"second");LegacyFile.Move(repA,repB,true);
+        Check(!File.Exists(repA) && File.ReadAllText(repB)=="second","managed replace overwrites existing target");
         string legacy=Path.Combine(root,"3ds\\HaloSourceEngine\\HaloSourceEngine.3dsx");Directory.CreateDirectory(Path.GetDirectoryName(legacy));File.WriteAllBytes(legacy,new byte[]{1,2,3});File.WriteAllText(Path.Combine(Path.GetDirectoryName(legacy),"keep.txt"),"keep");
         Installer.RetireLegacyLauncher(root);Installer.RetireLegacyLauncher(root);
         Check(!File.Exists(legacy) && File.Exists(Path.Combine(Path.GetDirectoryName(legacy),"keep.txt")) && Directory.GetFiles(Path.Combine(root,"halo-source\\launcher-backups"),"*.3dsx",SearchOption.AllDirectories).Length==1,"legacy launcher backup preserves unrelated files");
@@ -134,7 +145,7 @@ static class Tests
         using(var cts=new CancellationTokenSource())
         {
             try { Installer.Run(options,new Callback(p=>{if(p.Percent>3)cts.Cancel();}),cts.Token);throw new Exception("Cancellation ignored"); }
-            catch(HaloSetup.OperationCanceledException) { Pass("conversion cancellation"); }
+            catch(OperationCanceledException) { Pass("conversion cancellation"); }
         }
         Check(Directory.GetDirectories(Path.Combine(output,"halo-source"),".halo-setup-*").Length==0,"cancelled staging cleaned");
         var first=Installer.Run(options);Check(first.Prepared==2,"compressed maps folder installation");

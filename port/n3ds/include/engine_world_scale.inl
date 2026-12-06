@@ -17,9 +17,9 @@ void n3ds_gpu_world_budget(int enabled)
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_STATE);
  if(world_budget_enabled!=!!enabled){
   world_budget_enabled=!!enabled;memset(&scale_policy,0,sizeof(scale_policy));
-  world_scale=enabled && n3ds_input_platform_original_model()?1:0;
+  world_scale=enabled && n3ds_input_platform_original_model()?2:0;
   scale_policy.level=world_scale;scale_sample_ready=0;
-  if(world_scale)n3ds_log("WORLD PIXEL BUDGET: Original baseline 320x192; adaptive 256x152/200x120, HUD/menu full resolution");
+  if(world_scale)n3ds_log("WORLD PIXEL BUDGET: Original baseline 256x152; adaptive 200x120, HUD/menu full resolution");
  }
 }
 void n3ds_gpu_frame_work(float milliseconds)

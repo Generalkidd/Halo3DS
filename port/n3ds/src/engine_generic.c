@@ -228,27 +228,52 @@ void n3ds_generic_evaluate_inputs(const struct native_generic_material *m,const 
     if(vertex) memcpy(r+3,vertex,2*4*sizeof(float));
     for(int s=0;s<m->stages;++s) {
         const struct native_generic_stage *t=&m->stage[s];const int *p=t->op;
-        float in[4][4],products[2][4],values[3][4],selector=r[1][3];
+        float selector=r[1][3];
+        int rgb_d0=p[8],rgb_d1=p[10],rgb_d2=p[12];
+        int a_d0=p[22],a_d1=p[23],a_d2=p[24];
         memcpy(r+9,t->constant,sizeof(t->constant));
-        for(int i=0;i<4;++i) for(int c=0;c<4;++c) {
-            int offset=(c==3?14:0)+i*2;
-            in[i][c]=input(r,p[offset],p[offset+1],c);
+        float rgb_val[3][3],a_val[3];
+        if(rgb_d0 | rgb_d1 | rgb_d2) {
+            float prod[2][3];
+            int need0=(rgb_d0 | rgb_d2)!=0,need1=(rgb_d1 | rgb_d2)!=0;
+            if(need0) {
+                int s0=p[0],m0=p[1],s1=p[2],m1=p[3];
+                for(int c=0;c<3;++c) prod[0][c]=input(r,s0,m0,c)*input(r,s1,m1,c);
+                if(p[9]) { float d=prod[0][0]+prod[0][1]+prod[0][2]; rgb_val[0][0]=rgb_val[0][1]=rgb_val[0][2]=d; }
+                else { rgb_val[0][0]=prod[0][0]; rgb_val[0][1]=prod[0][1]; rgb_val[0][2]=prod[0][2]; }
+            }
+            if(need1) {
+                int s2=p[4],m2=p[5],s3=p[6],m3=p[7];
+                for(int c=0;c<3;++c) prod[1][c]=input(r,s2,m2,c)*input(r,s3,m3,c);
+                if(p[11]) { float d=prod[1][0]+prod[1][1]+prod[1][2]; rgb_val[1][0]=rgb_val[1][1]=rgb_val[1][2]=d; }
+                else { rgb_val[1][0]=prod[1][0]; rgb_val[1][1]=prod[1][1]; rgb_val[1][2]=prod[1][2]; }
+            }
+            if(rgb_d2) {
+                if(t->flags&1) {
+                    int sel=selector>=.5f;
+                    rgb_val[2][0]=prod[sel][0];rgb_val[2][1]=prod[sel][1];rgb_val[2][2]=prod[sel][2];
+                } else {
+                    rgb_val[2][0]=prod[0][0]+prod[1][0];rgb_val[2][1]=prod[0][1]+prod[1][1];rgb_val[2][2]=prod[0][2]+prod[1][2];
+                }
+            }
         }
-        for(int j=0;j<2;++j) for(int c=0;c<4;++c)
-            products[j][c]=in[j*2][c]*in[j*2+1][c];
-        for(int c=0;c<4;++c) {
-            int mux=t->flags&(c==3?2:1);
-            values[2][c]=mux?products[selector>=.5f][c]:products[0][c]+products[1][c];
-            values[0][c]=products[0][c];values[1][c]=products[1][c];
+        if(a_d0 | a_d1 | a_d2) {
+            float p0=0.f,p1=0.f;
+            if(a_d0 | a_d2) { p0=input(r,p[14],p[15],3)*input(r,p[16],p[17],3); a_val[0]=p0; }
+            if(a_d1 | a_d2) { p1=input(r,p[18],p[19],3)*input(r,p[20],p[21],3); a_val[1]=p1; }
+            if(a_d2) a_val[2]=(t->flags&2)?(selector>=.5f?p1:p0):(p0+p1);
         }
-        for(int j=0;j<2;++j) if(p[9+j*2]) {
-            float dot=products[j][0]+products[j][1]+products[j][2];
-            for(int c=0;c<3;++c) values[j][c]=dot;
+        if(rgb_d0 | rgb_d1 | rgb_d2) {
+            int omap=p[13];
+            if(rgb_d0) for(int c=0;c<3;++c) r[rgb_d0][c]=output(rgb_val[0][c],omap);
+            if(rgb_d1) for(int c=0;c<3;++c) r[rgb_d1][c]=output(rgb_val[1][c],omap);
+            if(rgb_d2) for(int c=0;c<3;++c) r[rgb_d2][c]=output(rgb_val[2][c],omap);
         }
-        /* Fetch all inputs before publishing any RGB/alpha destination. */
-        for(int j=0;j<3;++j) for(int c=0;c<4;++c) {
-            int d=p[c==3?22+j:8+j*2];
-            if(d) r[d][c]=output(values[j][c],p[c==3?25:13]);
+        if(a_d0 | a_d1 | a_d2) {
+            int omap=p[25];
+            if(a_d0) r[a_d0][3]=output(a_val[0],omap);
+            if(a_d1) r[a_d1][3]=output(a_val[1],omap);
+            if(a_d2) r[a_d2][3]=output(a_val[2],omap);
         }
     }
     for(int c=0;c<4;++c) result[c]=clamp(r[1][c],0,1);

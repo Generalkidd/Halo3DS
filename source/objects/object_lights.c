@@ -868,6 +868,18 @@ void lights_preprocess_scene(
 
 
 	light_marker_begin();
+#ifdef HALO_N3DS
+	extern int n3ds_input_platform_original_model(void);
+	boolean og_original_lights = n3ds_input_platform_original_model() != 0;
+	lights_globals.scene_point_light_count = structure_visibility_find_objects(
+		lights_globals.scene_point_lights,
+		og_original_lights ? 8 : MAXIMUM_RENDERED_LIGHTS,
+		cluster_get_first_light,
+		cluster_get_next_light,
+		light_get_bounding_sphere,
+		light_unmarked,
+		light_mark);
+#else
 	lights_globals.scene_point_light_count = structure_visibility_find_objects(
 		lights_globals.scene_point_lights,
 		MAXIMUM_RENDERED_LIGHTS,
@@ -876,8 +888,12 @@ void lights_preprocess_scene(
 		light_get_bounding_sphere,
 		light_unmarked,
 		light_mark);
+#endif
 	light_marker_end();
 	rasterizer_lights_begin();
+#ifdef HALO_N3DS
+	if (!og_original_lights)
+#endif
 	for (rendered_cluster_index = 0;
 		rendered_cluster_index < render.rendered_cluster_count;
 		rendered_cluster_index++)

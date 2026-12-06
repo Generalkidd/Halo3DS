@@ -335,7 +335,7 @@ int n3ds_gpu_screen_multiply(const struct native_menu_plasma *p,const struct nat
     struct native_text_vertex q[4];memcpy(q,vertices,sizeof(q));
     static const float uv[4][2]={{0,0},{1,0},{1,1},{0,1}};
     for(int i=0;i<4;++i) {memcpy(q[i].uv,uv[i],sizeof(uv[i]));for(int c=0;c<4;++c) q[i].color[c]=1;}
-    int ok=n3ds_gpu_text_draw(q);n3ds_gpu_texture_bind(0,saved);
+    int ok=n3ds_gpu_text_draw(q);n3ds_gpu_texture_bind(0,saved);n3ds_gpu_text_invalidate_state();
     static int reported;if(!reported) {extern void n3ds_log(const char *);n3ds_log("NATIVE SCREEN MULTIPLY: two animated maps, bounded 64x64 output, tint and vertex alpha");reported=1;}
     return ok;
 }
@@ -404,7 +404,7 @@ int n3ds_gpu_menu_plasma(const struct native_menu_plasma *p,const struct native_
         struct native_text_vertex quad[4]={grid[y][x],grid[y][x+1],grid[y+1][x+1],grid[y+1][x]};
         ok=n3ds_gpu_text_draw(quad);
     }
-    n3ds_gpu_texture_bind(0,saved);return ok;
+    n3ds_gpu_texture_bind(0,saved);n3ds_gpu_text_invalidate_state();return ok;
 }
 /* Compare the actual PICA final blend with the retained original plasma math.
  * Constant UV probes isolate combiner/alpha/texture orientation correctness;
@@ -510,7 +510,9 @@ void n3ds_gpu_hud_dispose(void)
 int n3ds_gpu_hud_meter(const struct native_hud_meter *m,const struct native_text_vertex v[4],float width,float height,int point,int wrapped)
 {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_STATE);
+#ifndef HALO_N3DS_STRIP_DIAGNOSTICS
     long long stamp=n3ds_engine_ticks();
+#endif
     C3D_Tex *source=n3ds_gpu_texture_bound(0);
     if(!source || !m || !m->mode2 || m->gradient!=1) return 0;
     unsigned int slot=used;
@@ -536,11 +538,18 @@ int n3ds_gpu_hud_meter(const struct native_hud_meter *m,const struct native_text
     bake_meter_pixels(constants,m->negative,source->data,t->data,bytes/4);
     C3D_TexFlush(t);
     if(cache->bytes!=bytes) {
-        free(cache->pixels);cache->pixels=malloc(bytes);cache->bytes=cache->pixels?bytes:0;
+        if(!source_id) {
+            free(cache->pixels);cache->pixels=malloc(bytes);cache->bytes=cache->pixels?bytes:0;
+        } else {
+            free(cache->pixels);cache->pixels=NULL;cache->bytes=bytes;
+        }
     }
-    if(cache->pixels) {memcpy(cache->pixels,source->data,bytes);cache->packet=key;cache->source_id=source_id;cache->valid=1;}
+    if(source_id) {cache->packet=key;cache->source_id=source_id;cache->valid=1;}
+    else if(cache->pixels) {memcpy(cache->pixels,source->data,bytes);cache->packet=key;cache->source_id=0;cache->valid=1;}
     }
+#ifndef HALO_N3DS_STRIP_DIAGNOSTICS
     n3ds_gpu_hud_profile_add(0,n3ds_engine_ticks()-stamp);
+#endif
     if(!n3ds_gpu_text_begin(width,height,0xffffffff,point,wrapped) || !n3ds_gpu_texture_bind(0,t)) return 0;
     C3D_TexEnv *env=C3D_GetTexEnv(0);
     C3D_TexEnvSrc(env,C3D_Both,GPU_TEXTURE0,GPU_TEXTURE0,GPU_TEXTURE0);C3D_TexEnvFunc(env,C3D_Both,GPU_REPLACE);
@@ -548,12 +557,17 @@ int n3ds_gpu_hud_meter(const struct native_hud_meter *m,const struct native_text
     unsigned int tint=((m->tint>>16)&255)|(m->tint&0xff00)|((m->tint&255)<<16)|(m->tint&0xff000000);
     C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_CONSTANT_COLOR,GPU_SRC_ALPHA,GPU_ZERO,GPU_ONE);
     C3D_BlendingColor(tint);
-    int ok=n3ds_gpu_text_draw(v);n3ds_gpu_texture_bind(0,source);return ok;
+    int ok=n3ds_gpu_text_draw(v);n3ds_gpu_texture_bind(0,source);n3ds_gpu_text_invalidate_state();return ok;
 }
 /* Original Xbox target4: contacts add RGB, then sweep ONE/SRCALPHA,
  * then mask ZERO/SRCALPHA. Alpha stays cleared. No texture feedback/readback. */
+enum { SENSOR_BATCH_MAX=64 };
+static struct native_text_vertex sensor_batch_verts[SENSOR_BATCH_MAX*4];
+static C3D_Tex *sensor_batch_tex;
+static unsigned int sensor_batch_quads;
 static int sensor_gpu_begin(void)
 {
+    sensor_batch_quads=0;sensor_batch_tex=NULL;
     unsigned int slot=sensor_size==16?0:sensor_size==32?1:2;
     if(sensor_gpu[slot].failed) return 0;
     if(!sensor_gpu[slot].target) {
@@ -578,6 +592,19 @@ static int sensor_gpu_begin(void)
     C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ONE,GPU_ZERO,GPU_ONE);
     return 1;
 }
+/* Kevin Boggs: sensor_gpu_flush */
+static int sensor_gpu_flush(void)
+{
+    if(!sensor_batch_quads) return 1;
+    C3D_Tex *t=sensor_batch_tex;
+    unsigned int q=sensor_batch_quads;
+    sensor_batch_quads=0;sensor_batch_tex=NULL;
+    unsigned int saved=t->border;t->border=0;
+    int ok=n3ds_gpu_texture_bind(0,t) && n3ds_gpu_text_offscreen_draw_many(sensor_batch_verts,q);
+    t->border=saved;
+    if(saved) n3ds_gpu_texture_bind(0,t);
+    return ok;
+}
 static int sensor_gpu_quad(C3D_Tex *texture,float x0,float y0,float x1,float y1,
     float u0,float v0,float u1,float v1,const float color[3],unsigned int border)
 {
@@ -598,11 +625,24 @@ static int sensor_gpu_blip(C3D_Tex *texture,float px,float py,float size,const f
 {
     float cx=px*-.03125f,cy=py*-.03125f,r=size*.0625f;
     ++sensor_native_blips;
-    return sensor_gpu_quad(texture,(cx-r+1)*.5f*sensor_size,(1-cy-r)*.5f*sensor_size,
-        (cx+r+1)*.5f*sensor_size,(1-cy+r)*.5f*sensor_size,0,0,1,1,color,0);
+    if(sensor_batch_quads && (sensor_batch_tex!=texture || sensor_batch_quads>=SENSOR_BATCH_MAX)) {
+        if(!sensor_gpu_flush()) return 0;
+    }
+    sensor_batch_tex=texture;
+    struct native_text_vertex *v=&sensor_batch_verts[sensor_batch_quads*4];
+    float x0=(cx-r+1)*.5f*sensor_size,y0=(1-cy-r)*.5f*sensor_size;
+    float x1=(cx+r+1)*.5f*sensor_size,y1=(1-cy+r)*.5f*sensor_size;
+    v[0].position[0]=x0;v[0].position[1]=y0;v[0].uv[0]=0;v[0].uv[1]=0;
+    v[1].position[0]=x1;v[1].position[1]=y0;v[1].uv[0]=1;v[1].uv[1]=0;
+    v[2].position[0]=x1;v[2].position[1]=y1;v[2].uv[0]=1;v[2].uv[1]=1;
+    v[3].position[0]=x0;v[3].position[1]=y1;v[3].uv[0]=0;v[3].uv[1]=1;
+    for(int i=0;i<4;++i) {v[i].color[0]=color[0];v[i].color[1]=color[1];v[i].color[2]=color[2];v[i].color[3]=1;}
+    ++sensor_batch_quads;
+    return 1;
 }
 static C3D_Tex *sensor_gpu_end(C3D_Tex *sweep,C3D_Tex *mask,float scale)
 {
+    if(!sensor_gpu_flush()) return NULL;
     const float tint[3]={.4588f,.7294f,1},white[3]={1,1,1};
     float x0=-.0078125f*sensor_size,y0=-.0234375f*sensor_size;
     float x1=1.0234375f*sensor_size,y1=1.0078125f*sensor_size;
@@ -617,6 +657,7 @@ static C3D_Tex *sensor_gpu_end(C3D_Tex *sweep,C3D_Tex *mask,float scale)
 }
 static void sensor_gpu_dispose(void)
 {
+    sensor_batch_quads=0;sensor_batch_tex=NULL;
     extern void n3ds_log(const char *);char message[160];
     snprintf(message,sizeof(message),"NATIVE RADAR: frames=%u contacts=%u cpu_fallback_frames=%u",sensor_native_frames,sensor_native_blips,sensor_cpu_frames);n3ds_log(message);
     for(int i=0;i<3;++i) {
@@ -717,18 +758,24 @@ int n3ds_gpu_sensor_profile_tests(void)
 int n3ds_gpu_sensor_blip(void *texture,float px,float py,float size,const float color[3])
 {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_STATE);
+#ifndef HALO_N3DS_STRIP_DIAGNOSTICS
     long long stamp=n3ds_engine_ticks();
+#endif
     if(!texture || !isfinite(px) || !isfinite(py) || !isfinite(size) || size<0) return 0;
     if(size==0) return 1;
     if(sensor_native) {if(!sensor_gpu_blip(texture,px,py,size,color)) return 0;}
     else sensor_blip_add(texture,px,py,size,color);
+#ifndef HALO_N3DS_STRIP_DIAGNOSTICS
     n3ds_gpu_hud_profile_add(1,n3ds_engine_ticks()-stamp);
+#endif
     return 1;
 }
 int n3ds_gpu_sensor_end(void *sweep,void *mask,float scale,float cx,float cy,float radius,float width,float height)
 {
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_STATE);
+#ifndef HALO_N3DS_STRIP_DIAGNOSTICS
     long long stamp=n3ds_engine_ticks();
+#endif
     if(!sweep || !mask || !isfinite(scale)) return 0;
     C3D_Tex *t;
     if(sensor_native) {t=sensor_gpu_end(sweep,mask,scale);if(!t) return 0;}
@@ -753,7 +800,9 @@ int n3ds_gpu_sensor_end(void *sweep,void *mask,float scale,float cx,float cy,flo
     }
     C3D_TexFlush(t);
     }
+#ifndef HALO_N3DS_STRIP_DIAGNOSTICS
     n3ds_gpu_hud_profile_add(1,n3ds_engine_ticks()-stamp);
+#endif
     if(!n3ds_gpu_text_begin(width,height,0xffffffff,0,0) || !n3ds_gpu_texture_bind(0,t)) return 0;
     /* Original surface RGB-only writes retain its cleared alpha=0, then
      * composite ONE/INVSRCALPHA. This adds its colored radar over the frame. */
@@ -765,7 +814,7 @@ int n3ds_gpu_sensor_end(void *sweep,void *mask,float scale,float cx,float cy,flo
         vertices[i].uv[0]=corners[i][0];vertices[i].uv[1]=corners[i][1];
         for(int c=0;c<4;++c) vertices[i].color[c]=1;
     }
-    return n3ds_gpu_text_draw(vertices);
+    int ok=n3ds_gpu_text_draw(vertices);n3ds_gpu_text_invalidate_state();return ok;
 }
 static float sensor_byte(float value) {return floorf(clamp(value)*255+.5f)/255.f;}
 /* Independent CPU model of the original8-bit RGB framebuffer operations.

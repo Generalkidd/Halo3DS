@@ -230,7 +230,7 @@ int n3ds_pc_models_convert(uint8_t *tags, uint32_t used, uint32_t capacity,
         return 0;
     *geometry_owner = NULL;
     *geometry_bytes = 0;
-    model_data = malloc(report->model_data_bytes ? report->model_data_bytes : 1);
+    model_data = (malloc)(report->model_data_bytes ? report->model_data_bytes : 1);
     if (!model_data) return 0;
     if (!map->read(map->context, report->model_data_offset,
         report->model_data_bytes, model_data)) {free(model_data);return 0;}
@@ -242,7 +242,7 @@ int n3ds_pc_models_convert(uint8_t *tags, uint32_t used, uint32_t capacity,
         n3ds_log("EXPERIMENTAL PC: model validation failed");
         return 0;
     }
-    geometry_storage = malloc(check_cursor ? check_cursor : 1);
+    geometry_storage = (malloc)(check_cursor ? check_cursor : 1);
     if (!geometry_storage) {
         free(model_data);
         n3ds_log("EXPERIMENTAL PC: model geometry allocation failed");

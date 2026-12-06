@@ -1,6 +1,6 @@
-"""Build-time-only adaptation of the shared converter to the Windows 7 CLR.
+"""Build-time-only adaptation of the shared converter to .NET Framework 4.7.2.
 
-Generated C# is compiled directly against .NET 2.0/3.5, never modern .NET.
+Generated C# is compiled directly against .NET Framework 4.7.2, never modern .NET.
 No Python is shipped or needed by users. Keep algorithm changes in ../Core.
 """
 from pathlib import Path
@@ -11,10 +11,10 @@ root = Path(__file__).resolve().parent
 prefix = '''using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Collections.Generic;
 using Path = HaloSetup.LegacyPath;
 using File = HaloSetup.LegacyFile;
-using Directory = HaloSetup.LegacyDirectory;
 using Convert = HaloSetup.LegacyConvert;
 using Environment = HaloSetup.LegacyEnvironment;
 '''
@@ -31,7 +31,7 @@ def record(m):
 
 for src in (root.parent/'Core').glob('*.cs'):
     s = src.read_text(encoding='utf-8-sig')
-    s = s.replace('using System.Buffers.Binary;', '').replace('using System.Text.Json;', '')
+    s = s.replace('using System.Buffers.Binary;', '').replace('using System.Text.Json;', '').replace('using System.Threading;', '')
     s = re.sub(r'(public|internal) sealed record (\w+)\((.*?)\)\s*(;|\{)', record, s, flags=re.S)
     s = s.replace('Dictionary<uint, string> Roots', 'Dictionary<string, string> Roots').replace('schemas.Roots.TryGetValue(group,', 'schemas.Roots.TryGetValue(group.ToString(System.Globalization.CultureInfo.InvariantCulture),')
     s = s.replace('SHA256.HashData(data)', 'LegacyHash(data)')
