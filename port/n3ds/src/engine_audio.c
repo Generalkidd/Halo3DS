@@ -46,12 +46,12 @@ static void dispose(void) {flush();n3ds_audio_dispose();live=0;}
 static boolean initialize(struct sound_preferences *p)
 {
     static const short new_counts[4]={4,14,4,2};
-    static const short original_counts[4]={2,6,2,2};
+    static const short original_counts[4]={2,3,1,2};
     const int original=n3ds_input_platform_original_model();
     const short *counts=original?original_counts:new_counts;
-    voice_count=original?12:24;
-    stereo_start=original?8:18;
-    hi_rate_start=original?10:22;
+    voice_count=original?8:24;
+    stereo_start=original?5:18;
+    hi_rate_start=original?6:22;
     for(int i=0;i<4;++i) p->actual_channel_counts[i]=p->virtual_channel_counts[i]=counts[i];
     memset(voice,0,sizeof(voice));queued_count=0;live=n3ds_audio_initialize(voice_count);
     return live;

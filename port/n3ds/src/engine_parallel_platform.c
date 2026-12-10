@@ -58,7 +58,8 @@ void n3ds_parallel_initialize(void)
 /* Kevin Boggs: n3ds_parallel_can_async */
 int n3ds_parallel_can_async(void)
 {
-    return worker && worker_core==2;
+    extern int n3ds_input_platform_original_model(void);
+    return worker && (worker_core==2 || (worker_core==1 && n3ds_input_platform_original_model()));
 }
 /* Kevin Boggs: n3ds_parallel_join */
 int n3ds_parallel_join(void)
@@ -71,7 +72,7 @@ int n3ds_parallel_join(void)
 /* Kevin Boggs: n3ds_parallel_start */
 int n3ds_parallel_start(n3ds_range_function function,void *context,unsigned int begin,unsigned int end)
 {
-    if(!worker || worker_core!=2 || !function || begin>=end) return 0;
+    if(!n3ds_parallel_can_async() || !function || begin>=end) return 0;
     if(async_pending) n3ds_parallel_join();
     job=function;job_context=context;job_begin=begin;job_end=end;
     async_pending=1;

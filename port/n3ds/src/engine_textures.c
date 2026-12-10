@@ -114,7 +114,7 @@ static unsigned int texture_total_budget(void)
 {
     unsigned int total=menu_cache()?NATIVE_MENU_TEXTURE_BUDGET:NATIVE_TEXTURE_BUDGET;
 #ifndef HALO_N3DS_TEXTURE_PRESSURE_TEST
-    if(!menu_cache() && !n3ds_input_platform_original_model()) total=8*1024*1024;
+    if(!menu_cache()) total=n3ds_input_platform_original_model()?(2u*1024*1024):(8u*1024*1024);
 #endif
 #ifdef HALO_N3DS_EXPERIMENTAL_PC_UI
     extern int n3ds_pc_tags_active(void);
@@ -362,12 +362,14 @@ void texture_cache_idle(void)
      * A cache below its own 4 MiB cap can still crowd those out on original
      * hardware. Reclaim only old, fenced images until 2 MiB is available.
      * Texture resolution and the New-model working set are unchanged. */
-    unsigned int headroom=n3ds_input_platform_original_model()?2u*1024*1024:0;
+    int og_model=n3ds_input_platform_original_model();
+    unsigned int headroom_trigger=og_model?(640u*1024):0;
+    unsigned int headroom_target=og_model?(896u*1024):0;
     if(texture_count>texture_slot_limit()*7/8 || texture_bytes>high ||
-       (headroom && n3ds_gpu_texture_memory_free()<headroom)) {
+       (headroom_trigger && n3ds_gpu_texture_memory_free()<headroom_trigger)) {
         int waited=0;
         while(texture_count>texture_slot_limit()*3/4 || texture_bytes>low ||
-              (headroom && n3ds_gpu_texture_memory_free()<headroom)) {
+              (headroom_target && n3ds_gpu_texture_memory_free()<headroom_target)) {
             unsigned int oldest=texture_oldest_unbound();
             if(oldest==NATIVE_TEXTURE_SLOTS) break;
             if(!waited) {assert(n3ds_gpu_texture_barrier());waited=1;}
@@ -382,8 +384,8 @@ void texture_cache_idle(void)
     /* Admit a few small uploads within a soft CPU budget. Old requests that
      * stopped appearing on screen expire; newer requests cannot continually
      * jump ahead of an older still-visible bitmap. No background GPU calls. */
-    unsigned int maximum=n3ds_input_platform_original_model()?2:(!menu && texture_frame>30?2:4);
-    long long budget_ticks=n3ds_engine_tick_frequency()/500; /* 2 ms */
+    unsigned int maximum=og_model?(!menu && texture_frame>30?1:2):(!menu && texture_frame>30?2:4);
+    long long budget_ticks=n3ds_engine_tick_frequency()/(og_model && !menu?1000:500);
     for(unsigned int serviced=0;serviced<maximum;++serviced) {
         unsigned int oldest=NATIVE_TEXTURE_SLOTS;
         for(i=0;i<NATIVE_TEXTURE_SLOTS;++i) if(pending[i]) {

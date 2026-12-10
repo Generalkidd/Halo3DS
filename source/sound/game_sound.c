@@ -925,15 +925,25 @@ void compute_sound_obstruction(
         short player,listener_cluster,source_cluster;
         real obstruction,occlusion;
     } cache[128];
+    extern int n3ds_input_platform_original_model(void);
+    int og_sound=n3ds_input_platform_original_model();
+    if(og_sound &&
+       source->location.game_location.cluster_index!=NONE &&
+       camera->location.cluster_index!=NONE &&
+       source->location.game_location.cluster_index==camera->location.cluster_index) {
+        source->obstruction=0.0f;source->occlusion=0.0f;return;
+    }
     unsigned slot=((unsigned long)source>>3)&127u;
     unsigned long tick=(unsigned long)game_time_get();
     unsigned long generation=n3ds_engine_cache_generation();
+    unsigned long ttl=og_sound?12u:3u;
+    real tol=og_sound?1.0f:0.015625f;
     if(cache[slot].source==source && cache[slot].generation==generation &&
-       (unsigned long)(tick-cache[slot].tick)<3 && cache[slot].player==local_player_index &&
+       (unsigned long)(tick-cache[slot].tick)<ttl && cache[slot].player==local_player_index &&
        cache[slot].listener_cluster==camera->location.cluster_index &&
        cache[slot].source_cluster==source->location.game_location.cluster_index &&
-       distance_squared3d(&cache[slot].listener,&camera->position)<0.015625f &&
-       distance_squared3d(&cache[slot].position,&source->location.position)<0.015625f) {
+       distance_squared3d(&cache[slot].listener,&camera->position)<tol &&
+       distance_squared3d(&cache[slot].position,&source->location.position)<tol) {
         source->obstruction=cache[slot].obstruction;source->occlusion=cache[slot].occlusion;return;
     }
 #endif

@@ -34,6 +34,12 @@ void n3ds_log(const char *);
 boolean rasterizer_set_texture_bitmap_data(short,const struct bitmap_data *);
 struct bitmap_data *bitmap_group_try_and_get_bitmap(long,short);
 static int hud_active,sensor_active,split_hud,hud_visible;
+static int og_bottom_hud_skip,og_bottom_hud_ready;
+static unsigned int og_bottom_hud_tick,og_bottom_hud_gen;
+/* Kevin Boggs: n3ds_hud_bottom_skip_active */
+int n3ds_hud_bottom_skip_active(void) { return og_bottom_hud_skip; }
+/* Kevin Boggs: n3ds_hud_mark_visible */
+void n3ds_hud_mark_visible(void) { if(split_hud) hud_visible=1; }
 struct native_medal_tally { long player_index; unsigned short count; };
 static struct native_medal_tally medal_tallies[16];
 /* Kevin Boggs: n3ds_hud_medals_reset - New3DS integration. */
@@ -295,12 +301,32 @@ void n3ds_hud_draw_screen(void)
      * surface preserves their shape and anchors on the wider 400x240 top LCD. */
     for(int i=0;i<4;++i) { saved[i]=*rects[i]; for(int c=0;c<4;++c) rects[i]->v[c]*=2; }
     split_hud=1;hud_visible=0;
+    {
+        unsigned int cur_gen=n3ds_engine_cache_generation();
+        int scoreboard_held=0;
+        if(game_engine_running()) {
+            const struct gamepad_state *pad=input_get_gamepad_state(0);
+            scoreboard_held=(pad && pad->buttons[_gamepad_binary_button_back] && n3ds_input_touch_scoreboard_active());
+        }
+        if(!n3ds_input_platform_original_model() || cur_gen!=og_bottom_hud_gen ||
+           cinematic_in_progress() || scoreboard_held || !og_bottom_hud_ready) {
+            og_bottom_hud_skip=0;
+            og_bottom_hud_gen=cur_gen;
+        } else {
+            og_bottom_hud_skip=((++og_bottom_hud_tick)&1u)!=0;
+        }
+    }
     interface_draw_screen();
     long player=local_player_get_player_index(0);
     control_unit=player==NONE?NONE:player_get(player)->unit_index;
     control_generation=n3ds_engine_cache_generation();
-    n3ds_input_touch_handler(touch_action,touch_aim_available);draw_touch_panel();
-    if(hud_visible && !cinematic_in_progress() && player_input_enabled() && touch_unit()!=NONE) {
+    n3ds_input_touch_handler(touch_action,touch_aim_available);
+    if(!og_bottom_hud_skip) {
+        draw_touch_panel();
+        if(!hud_visible) n3ds_gpu_bottom_ensure_cleared();
+    }
+    og_bottom_hud_ready=hud_visible && !cinematic_in_progress();
+    if(!og_bottom_hud_skip && hud_visible && !cinematic_in_progress() && player_input_enabled() && touch_unit()!=NONE) {
         static long long fps_start;static unsigned int fps_frames;static int fps_value=30;
         extern long long n3ds_engine_ticks(void),n3ds_engine_tick_frequency(void);
         long long now=n3ds_engine_ticks();if(!fps_start)fps_start=now;
@@ -339,20 +365,25 @@ void n3ds_hud_draw_screen(void)
             n3ds_gpu_match_scoreboard(rows,count);
         }
     }
-    n3ds_hud_screen(0);split_hud=0;
+    n3ds_hud_screen(0);split_hud=0;og_bottom_hud_skip=0;
     n3ds_gpu_world_state_restore();
     for(int i=0;i<4;++i) *rects[i]=saved[i];
 }
 void n3ds_menu_draw_screen(void)
 {
     extern void render_ui_widgets(short,const rectangle2d *);
+    extern int n3ds_controls_active(void);extern void n3ds_controls_draw(void);
+    if(main_menu_is_active() || ui_widgets_active_for_local_player(0) ||
+       n3ds_controls_active() || (n3ds_main_is_solo_multiplayer() && !game_engine_allow_pause())) {
+        og_bottom_hud_ready=0;og_bottom_hud_skip=0;
+        n3ds_gpu_bottom_ensure_cleared();
+    }
     rectangle2d *rects[4]={&render.camera.viewport_bounds,&render.camera.window_bounds,
         &global_window_parameters.camera.viewport_bounds,&global_window_parameters.camera.window_bounds};
     rectangle2d saved[4];
     for(int i=0;i<4;++i) {
         saved[i]=*rects[i];rects[i]->x0=rects[i]->y0=0;rects[i]->x1=640;rects[i]->y1=480;
     }
-    extern int n3ds_controls_active(void);extern void n3ds_controls_draw(void);
     if(!n3ds_controls_active()) {
         render_ui_widgets(NONE,&render.camera.window_bounds);
         if(main_menu_is_active()) {extern void n3ds_gpu_campaign_help(void);n3ds_gpu_campaign_help();}
@@ -370,6 +401,10 @@ void n3ds_menu_draw_screen(void)
 void n3ds_cinematic_draw_screen(void)
 {
     extern void player_effect_get_screen_flash(short,struct render_screen_flash *);
+    if(cinematic_in_progress()) {
+        og_bottom_hud_ready=0;og_bottom_hud_skip=0;
+        n3ds_gpu_bottom_ensure_cleared();
+    }
     rectangle2d *rects[4]={&render.camera.viewport_bounds,&render.camera.window_bounds,
         &global_window_parameters.camera.viewport_bounds,&global_window_parameters.camera.window_bounds};
     rectangle2d saved[4];

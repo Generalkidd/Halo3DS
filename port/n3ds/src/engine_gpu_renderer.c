@@ -78,7 +78,7 @@ static void native_light_env_bind(C3D_LightEnv *env)
 #define INDEX_BYTES (2u*1024u*1024u)
 #define MODEL_VERTEX_COUNT 196608u
 static C3D_RenderTarget *target,*bottom_target,*right_target;
-static int bottom_selected;
+static int bottom_selected,bottom_cleared_this_frame;
 static void *loading_font,*loading_art;
 static void controls_dispose(void);
 static int loading_art_tried;
@@ -108,6 +108,10 @@ void n3ds_gpu_hud_screen(int bottom)
     N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_VIEW);
     n3ds_gpu_text_invalidate_state();
     bottom_selected=!!bottom;
+    if(bottom_selected && bottom_target && !bottom_cleared_this_frame) {
+        C3D_RenderTargetClear(bottom_target,C3D_CLEAR_ALL,0x050c16ff,0);
+        bottom_cleared_this_frame=1;
+    }
     world_target_bind();
     C3D_SetScissor(diagnostic_mode==1 && !bottom_selected?GPU_SCISSOR_NORMAL:GPU_SCISSOR_DISABLE,0,0,120,200);
 }
@@ -117,6 +121,17 @@ void n3ds_gpu_hud_screen_restore(void)
 static DVLB_s *shader;
 static shaderProgram_s program;
 static int program_ready, matrix_location, frame_active;
+/* Kevin Boggs: n3ds_gpu_bottom_ensure_cleared */
+void n3ds_gpu_bottom_ensure_cleared(void)
+{
+    N3DS_RENDER_FENCE(N3DS_RENDER_FENCE_VIEW);
+    if(frame_active && bottom_target && !bottom_cleared_this_frame) {
+        C3D_RenderTargetClear(bottom_target,C3D_CLEAR_ALL,0x050c16ff,0);
+        C3D_FrameDrawOn(bottom_target);
+        bottom_cleared_this_frame=1;
+        if(!bottom_selected) world_target_bind();
+    }
+}
 static const void *bound_vertex_data;
 static unsigned int bound_vertex_stride,bound_vertex_attributes,bound_vertex_permutation;
 static int bound_vertex_valid;
@@ -485,6 +500,16 @@ static unsigned int model_resident_units,model_resident_peak;
 #define MODEL_RESIDENT_HEADROOM (2u*1024u*1024u)
 static int model_resident_suspended;
 static unsigned long long resident_hits,resident_misses,resident_evictions,resident_saved;
+static unsigned int model_resident_headroom_bytes(void)
+{
+    extern int n3ds_input_platform_original_model(void);
+    return n3ds_input_platform_original_model() ? (512u*1024u) : MODEL_RESIDENT_HEADROOM;
+}
+static unsigned int model_resident_limit_units(void)
+{
+    extern int n3ds_input_platform_original_model(void);
+    return n3ds_input_platform_original_model() ? (768u*1024u/(unsigned int)sizeof(struct native_render_vertex)) : (unsigned int)MODEL_RESIDENT_LIMIT;
+}
 static void model_resident_free(unsigned int slot)
 {
     linearFree(model_resident[slot].data);model_resident_units-=model_resident[slot].units;
@@ -519,7 +544,8 @@ static int model_resident_headroom(unsigned int bytes)
      * allocation. Stop optional residency for this map when the heap gets
      * tight instead of churning small cache allocations every frame. The
      * frame-boundary caller has fenced all previous draws before reclamation. */
-    if(!model_resident_suspended && linearSpaceFree()<MODEL_RESIDENT_HEADROOM) {
+    unsigned int headroom=model_resident_headroom_bytes();
+    if(!model_resident_suspended && linearSpaceFree()<headroom) {
         model_resident_suspended=1;
         model_unused_blocks_release();
     }
@@ -527,13 +553,14 @@ static int model_resident_headroom(unsigned int bytes)
         while(model_resident_evict()) {}
         return 0;
     }
-    return linearSpaceFree()>=MODEL_RESIDENT_HEADROOM+bytes;
+    return linearSpaceFree()>=headroom+bytes;
 }
 void *n3ds_gpu_model_resident_upload(unsigned int slot,unsigned long long revision,const void *source,unsigned int bytes)
 {
     unsigned int units=(bytes+sizeof(struct native_render_vertex)-1)/sizeof(struct native_render_vertex);
+    unsigned int limit=model_resident_limit_units();
     if(!frame_active || model_resident_suspended || slot>=MODEL_RESIDENT_SLOTS || !revision || !source || !bytes ||
-       bytes>MODEL_RESIDENT_LIMIT*sizeof(struct native_render_vertex)) return NULL;
+       bytes>limit*sizeof(struct native_render_vertex)) return NULL;
     if(model_resident[slot].data && model_resident[slot].revision==revision && model_resident[slot].bytes==bytes) {
         model_resident[slot].last_frame=model_frame_serial;++resident_hits;resident_saved+=bytes;
         return model_resident[slot].data;
@@ -544,7 +571,7 @@ void *n3ds_gpu_model_resident_upload(unsigned int slot,unsigned long long revisi
         if(model_resident[slot].last_frame==model_frame_serial) return NULL;
         model_resident_free(slot);
     }
-    while(units>MODEL_RESIDENT_LIMIT-model_resident_units)
+    while(units>limit-model_resident_units)
         if(!model_resident_evict()) return NULL;
     if(units>MODEL_VERTEX_COUNT-model_reserved-model_resident_units) model_unused_blocks_release();
     if(!model_resident_make_room(units)) return NULL;
@@ -1014,13 +1041,20 @@ int n3ds_gpu_frame_begin(void)
     for(unsigned int i=0;i<MODEL_BLOCKS;++i) model_blocks[i].used=0;
     model_resident_headroom(0);
     n3ds_gpu_textures_flush_vram_uploads();
-    C3D_RenderTargetClear(bottom_target,C3D_CLEAR_ALL,0x050c16ff,0);
-    C3D_FrameDrawOn(bottom_target);
+    if(!n3ds_input_platform_original_model()) {
+        C3D_RenderTargetClear(bottom_target,C3D_CLEAR_ALL,0x050c16ff,0);
+        C3D_FrameDrawOn(bottom_target);
+        bottom_cleared_this_frame=1;
+    } else {
+        bottom_cleared_this_frame=0;
+        C3D_FrameDrawOn(target);
+    }
     n3ds_gpu_text_frame_begin();
     n3ds_gpu_widgets_frame_begin();
     n3ds_gpu_chicago_frame_begin();
 #ifdef HALO_N3DS_RENDER_COMMANDS
-    n3ds_render_commands_begin(model_frame_serial);
+    if(!n3ds_input_platform_original_model())
+        n3ds_render_commands_begin(model_frame_serial);
 #endif
     return 1;
 }
@@ -3349,8 +3383,9 @@ int n3ds_gpu_model_resident_tests(void)
     void *protected=n3ds_gpu_model_resident_upload(1,3,vertices,sizeof(vertices));
     if(!protected) goto done;
     /* Exhaust real linear space, while retaining a current-frame GPU owner. */
-    while(linearSpaceFree()>MODEL_RESIDENT_HEADROOM-256*1024) {
-        unsigned int size=linearSpaceFree()-(MODEL_RESIDENT_HEADROOM-256*1024);
+    unsigned int test_headroom=model_resident_headroom_bytes();
+    while(linearSpaceFree()>test_headroom-256*1024) {
+        unsigned int size=linearSpaceFree()-(test_headroom-256*1024);
         if(size>1024*1024) size=1024*1024;
         if(pressure_count==128) goto done;
         void *allocation=NULL;

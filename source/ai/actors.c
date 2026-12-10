@@ -319,6 +319,9 @@ symbols in this file:
 #include "units/units.h"
 #include "units/vehicle_definitions.h"
 #include "units/vehicles.h"
+#ifdef HALO_N3DS
+#include "render/render.h"
+#endif
 
 /* ---------- constants */
 
@@ -4236,12 +4239,10 @@ static boolean native_og_ai_throttle(void)
  extern int n3ds_input_platform_original_model(void);
  extern int n3ds_wireless_active(void);
  extern int n3ds_network_coop_active(void);
- extern boolean cinematic_in_progress(void);
  return n3ds_input_platform_original_model() &&
   game_connection() == _game_connection_local &&
   !n3ds_wireless_active() &&
-  !n3ds_network_coop_active() &&
-  !cinematic_in_progress();
+  !n3ds_network_coop_active();
 }
 
 /* Kevin Boggs: native_decision_due */
@@ -4252,13 +4253,40 @@ static boolean native_decision_due(long index,const struct actor_datum *a)
  static const struct actor_stimulus_data no_stimuli={0};
  extern boolean cinematic_in_progress(void);
  if(native_og_ai_throttle()) {
-  if(a->meta.swarm || a->meta.dormant || a->state.command_list_index!=NONE || a->state.action_changed ||
-     a->input.vehicle_index!=NONE || a->input.in_midair || a->input.burning_to_death ||
-     a->external_orders.conversation_index!=NONE)return TRUE;
+  boolean og_cin = cinematic_in_progress();
+  if(a->meta.swarm || a->meta.dormant || a->state.action_changed ||
+     a->input.in_midair || a->input.burning_to_death ||
+     (a->input.vehicle_index!=NONE && a->input.vehicle_driver_type!=_actor_vehicle_driver_none))return TRUE;
+  if(og_cin) {
+   if(a->meta.unit_index==NONE) return TRUE;
+   boolean og_pass = (a->input.vehicle_index!=NONE && a->input.vehicle_driver_type==_actor_vehicle_driver_none);
+   if(og_pass) {
+    unsigned long pphase=(unsigned long)(game_time_get()+DATUM_INDEX_TO_ABSOLUTE_INDEX(index));
+    return (pphase&15u)==0;
+   }
+   if(a->input.vehicle_index!=NONE || a->external_orders.conversation_index!=NONE ||
+      TEST_FLAG(object_get(a->meta.unit_index)->object.flags, _object_movie_star_bit)) return TRUE;
+   real cd2 = distance_squared3d(&render.camera.position, &a->input.position.body_position);
+   if(cd2 <= 12.f*12.f) return TRUE;
+   unsigned long cphase=(unsigned long)(game_time_get()+DATUM_INDEX_TO_ABSOLUTE_INDEX(index));
+   if(a->state.command_list_index!=NONE) return (cd2 <= 16.f*16.f) ? TRUE : ((cphase&7u)==0);
+   return (cphase&15u)==0;
+  }
   unsigned long phase=(unsigned long)(game_time_get()+DATUM_INDEX_TO_ABSOLUTE_INDEX(index));
+  if(a->state.command_list_index!=NONE) return (phase&3u)==0;
+  boolean recent_dmg=(a->input.recent_body_damage>0 || a->input.recent_shield_damage>0);
   boolean active_combat=(a->target.target_prop_index!=NONE || a->situation.known_enemies ||
-     a->danger_zone.danger_type || a->input.recent_body_damage>0 || a->input.recent_shield_damage>0);
-  return active_combat ? ((phase&1)==0) : ((phase&3)==0);
+     a->danger_zone.danger_type || recent_dmg);
+  real d2=1e12f;
+  for(short local=local_player_get_next(NONE);local!=NONE;local=local_player_get_next(local)) {
+   long pi=local_player_get_player_index(local);if(pi==NONE)continue;
+   long ui=player_get(pi)->unit_index;if(ui==NONE)continue;
+   real c2=distance_squared3d(&unit_get(ui)->object.position,&a->input.position.body_position);
+   if(c2<d2)d2=c2;
+  }
+  if(recent_dmg || d2<=4.5f*4.5f) return (phase&3u)==0;
+  if(active_combat && d2<=10.f*10.f) return (phase&7u)==0;
+  return (phase&15u)==0;
  }
  if(!((game_time_get()+DATUM_INDEX_TO_ABSOLUTE_INDEX(index))&1) || cinematic_in_progress() ||
   a->meta.swarm || a->meta.dormant || a->state.command_list_index!=NONE || a->state.action_changed ||
@@ -4286,17 +4314,160 @@ static void actor_update(
     actor_update_begin(actor_index);
 	if (actor_general_update(actor_index))
 	{
+#ifdef HALO_N3DS
+		boolean og_cin_now = cinematic_in_progress();
+		boolean og_cin_pass = og_cin_now && actor->input.vehicle_index != NONE &&
+			actor->input.vehicle_driver_type == _actor_vehicle_driver_none;
+		if (native_og_ai_throttle() &&
+			!actor->meta.swarm && !actor->meta.dormant &&
+			actor->meta.unit_index != NONE &&
+			!actor->state.action_changed &&
+			!actor->input.in_midair &&
+			!actor->input.burning_to_death &&
+			(!og_cin_now || og_cin_pass || (actor->input.vehicle_index == NONE &&
+				actor->external_orders.conversation_index == NONE &&
+				!TEST_FLAG(object_get(actor->meta.unit_index)->object.flags, _object_movie_star_bit))) &&
+			(actor->input.vehicle_index == NONE || actor->input.vehicle_driver_type == _actor_vehicle_driver_none) &&
+			valid_real_normal3d(&actor->output.facing_vector) &&
+			(actor->state.flying || valid_real_normal2d((real_vector2d *)&actor->output.facing_vector)) &&
+			valid_real_normal3d(&actor->output.aiming_vector) &&
+			valid_real_normal3d(&actor->output.looking_vector) &&
+			fabs(actor->output.throttle.i) <= 1.0f &&
+			fabs(actor->output.throttle.j) <= 1.0f &&
+			fabs(actor->output.throttle.k) <= 1.0f)
+		{
+			unsigned long og_full_phase = (unsigned long)(game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index));
+			unsigned long og_mask = 7u;
+			if (og_cin_now)
+			{
+				if (og_cin_pass)
+				{
+					og_mask = 7u;
+				}
+				else
+				{
+					real og_cd2 = distance_squared3d(&render.camera.position, &actor->input.position.body_position);
+					if (actor->state.command_list_index != NONE)
+						og_mask = (og_cd2 <= 16.f * 16.f) ? 0u : 3u;
+					else
+						og_mask = (og_cd2 <= 16.f * 16.f) ? 0u : 7u;
+				}
+			}
+			else if (actor->state.command_list_index != NONE)
+			{
+				og_mask = 1u;
+			}
+			else
+			{
+				boolean og_has_combat = actor->target.target_prop_index != NONE || actor->situation.known_enemies ||
+					actor->danger_zone.danger_type || actor->input.recent_body_damage > 0 || actor->input.recent_shield_damage > 0;
+				real og_dist_sq = 1e12f;
+				for (short local = local_player_get_next(NONE); local != NONE; local = local_player_get_next(local))
+				{
+					long pi = local_player_get_player_index(local);
+					if (pi == NONE) continue;
+					struct player_datum *pl = player_get(pi);
+					if (pl->unit_index == NONE) continue;
+					real d2 = distance_squared3d(&unit_get(pl->unit_index)->object.position, &actor->input.position.body_position);
+					if (d2 < og_dist_sq) og_dist_sq = d2;
+				}
+				boolean og_recent_dmg = (actor->input.recent_body_damage > 0 || actor->input.recent_shield_damage > 0);
+				boolean og_non_vis = FALSE;
+				if (actor->meta.unit_index != NONE && render.rendered_cluster_count > 0)
+				{
+					short og_cl = object_get(actor->meta.unit_index)->object.location.cluster_index;
+					if (og_cl >= 0 && og_cl < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
+						!TEST_FLAG(render.visible_cluster_flags[og_cl >> 5], og_cl & 31))
+					{
+						og_non_vis = TRUE;
+					}
+				}
+				if (og_recent_dmg || (!og_non_vis && og_dist_sq <= 4.5f * 4.5f))
+					og_mask = og_has_combat ? 1u : 3u;
+				else if (!og_non_vis && og_has_combat && og_dist_sq <= 10.f * 10.f)
+					og_mask = 3u;
+				else if (og_non_vis && og_dist_sq > 10.f * 10.f)
+					og_mask = 15u;
+				else if (og_non_vis && og_has_combat && og_dist_sq <= 4.f * 4.f)
+					og_mask = 3u;
+			}
+			if ((og_full_phase & og_mask) != 0)
+			{
+				actor->output.animation.impulse = NONE;
+				actor->output.persistent_control_ticks = 0;
+				actor->output.control_flags &= ~(
+					FLAG(_unit_control_jump_bit) |
+					FLAG(_unit_control_action_bit) |
+					FLAG(_unit_control_use_equipment_bit) |
+					FLAG(_unit_control_weapon_reload_bit) |
+					FLAG(_unit_control_throw_grenade_bit) |
+					FLAG(_unit_control_swap_weapons_bit));
+				actor_unit_control(actor_index);
+				actor_update_end();
+				return;
+			}
+		}
+#endif
 		actor_get_timeslice(actor_index);
 		actor_input_update(actor_index);
         ACTOR_STAGE(0);
 #ifdef HALO_N3DS
 		{
 			boolean og_throttle = native_og_ai_throttle() && !actor->meta.swarm && !actor->meta.dormant &&
-				actor->state.command_list_index == NONE && !actor->state.action_changed;
+				!actor->state.action_changed &&
+				(!og_cin_now || og_cin_pass || (actor->meta.unit_index != NONE && actor->input.vehicle_index == NONE &&
+					actor->external_orders.conversation_index == NONE &&
+					!TEST_FLAG(object_get(actor->meta.unit_index)->object.flags, _object_movie_star_bit) &&
+					distance_squared3d(&render.camera.position, &actor->input.position.body_position) > 12.f * 12.f)) &&
+				(actor->input.vehicle_index == NONE || actor->input.vehicle_driver_type == _actor_vehicle_driver_none) &&
+				actor->input.recent_body_damage <= 0 && actor->input.recent_shield_damage <= 0;
 			unsigned long og_phase = (unsigned long)(game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index));
 			boolean og_combat = actor->target.target_prop_index != NONE || actor->situation.known_enemies ||
-				actor->danger_zone.danger_type || actor->input.recent_body_damage > 0 || actor->input.recent_shield_damage > 0;
-			if (!og_throttle || (og_combat ? ((og_phase & 1) == 0) : ((og_phase & 3) == 0)))
+				actor->danger_zone.danger_type;
+			unsigned long og_prc_mask = 15u;
+			if (og_throttle)
+			{
+				if (og_cin_pass)
+				{
+					og_prc_mask = 15u;
+				}
+				else if (og_cin_now)
+				{
+					og_prc_mask = 7u;
+				}
+				else if (actor->state.command_list_index != NONE)
+				{
+					og_prc_mask = 7u;
+				}
+				else
+				{
+					real og_pd2 = 1e12f;
+					for (short lp = local_player_get_next(NONE); lp != NONE; lp = local_player_get_next(lp))
+					{
+						long pi = local_player_get_player_index(lp);
+						if (pi == NONE) continue;
+						long ui = player_get(pi)->unit_index;
+						if (ui == NONE) continue;
+						real d2 = distance_squared3d(&unit_get(ui)->object.position, &actor->input.position.body_position);
+						if (d2 < og_pd2) og_pd2 = d2;
+					}
+					boolean og_pnon_vis = FALSE;
+					if (actor->meta.unit_index != NONE && render.rendered_cluster_count > 0)
+					{
+						short cl = object_get(actor->meta.unit_index)->object.location.cluster_index;
+						if (cl >= 0 && cl < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
+							!TEST_FLAG(render.visible_cluster_flags[cl >> 5], cl & 31))
+							og_pnon_vis = TRUE;
+					}
+					if (!og_pnon_vis && og_pd2 <= 4.5f * 4.5f)
+						og_prc_mask = 3u;
+					else if (!og_pnon_vis && og_combat && og_pd2 <= 9.f * 9.f)
+						og_prc_mask = 7u;
+					else if (og_pnon_vis && og_pd2 > 10.f * 10.f)
+						og_prc_mask = 31u;
+				}
+			}
+			if (!og_throttle || ((og_phase & og_prc_mask) == 0))
 			{
 				actor_perception_update(actor_index);
 			}
@@ -4336,7 +4507,7 @@ static void actor_update(
 					boolean og_skip_dest = native_og_ai_throttle() &&
 						actor->state.command_list_index == NONE && !actor->state.action_changed &&
 						actor->control.path.path.valid && !actor->control.movement_complete &&
-						(((unsigned long)(game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index)) & 1) != 0);
+						(((unsigned long)(game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index)) & 3u) != 0);
 					if (!og_skip_dest)
 					{
 						actor_destination_update(actor_index);
@@ -4354,7 +4525,7 @@ static void actor_update(
 				{
 					boolean og_skip_combat = native_og_ai_throttle() &&
 						actor->target.target_prop_index == NONE && !actor->situation.known_enemies &&
-						(((unsigned long)(game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index)) & 1) != 0);
+						(((unsigned long)(game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index)) & 3u) != 0);
 					if (!og_skip_combat)
 					{
 						actor_combat_update(actor_index);

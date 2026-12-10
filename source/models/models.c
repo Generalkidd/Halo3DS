@@ -118,6 +118,7 @@ enum
 #ifdef HALO_N3DS
     _render_model_native_scenery_bit,
     _render_model_native_unit_bit,
+    _render_model_native_og_skip_transparent_bit,
 #endif
 	NUMBER_OF_RENDER_MODEL_FLAGS
 };
@@ -310,11 +311,11 @@ static int native_foliage_model(long index)
 /* Map-owned geometry is immutable. Keep the selected region/LOD list once,
  * including hidden permutations; never reorder decals or transparency. */
 #define NATIVE_PARTS 96
-struct native_part {struct model_geometry_part *part;struct model_shader_reference *ref;struct shader *shader;short index,pass;};
+struct native_part {struct model_geometry_part *part;struct model_shader_reference *ref;struct shader *shader;short index;byte pass,sky_cloud;};
 static struct native_part_list {
  const struct model *model;unsigned int generation;short lod,count;
  char permutations[MAXIMUM_REGIONS_PER_MODEL];struct native_part parts[NATIVE_PARTS];
-} native_part_lists[8];
+} native_part_lists[32];
 static unsigned int native_part_clock;
 static struct native_part_list *native_parts(const struct model *model,const char *perms,short lod)
 {
@@ -337,9 +338,10 @@ static struct native_part_list *native_parts(const struct model *model,const cha
    struct shader *shader=shader_definition_get(ref->shader.index);
    if(!shader_type_is_valid_for_model(shader->base.type) || TEST_FLAG(part->flags,_model_geometry_part_stripped_bit))continue;
    if(c->count==NATIVE_PARTS)return NULL;
-   short pass=shader_type_is_transparent(shader->base.type)?_render_model_pass_transparent:
+   byte pass=shader_type_is_transparent(shader->base.type)?_render_model_pass_transparent:
     shader->base.type==_shader_type_model && TEST_FLAG(((struct shader_model_definition *)shader)->flags,_shader_model_alpha_blended_decal_bit)?_render_model_pass_decal:_render_model_pass_solid;
-   c->parts[c->count++]=(struct native_part){part,ref,shader,i,pass};
+   byte sky_cloud=0;
+   c->parts[c->count++]=(struct native_part){part,ref,shader,i,pass,sky_cloud};
   }
  }
  c->generation=generation;c->lod=lod;memcpy(c->permutations,perms,model->regions.count);c->model=model;return c;
@@ -446,7 +448,7 @@ static void render_model_parts_uncached(
 									match_assert("c:\\halo\\SOURCE\\models\\models.c", 491, !TEST_FLAG(flags, _render_model_shadow_bit));
 #ifdef HALO_N3DS
 									extern int n3ds_input_platform_original_model(void);
-									if (!n3ds_input_platform_original_model() || TEST_FLAG(flags, _render_model_first_person_bit))
+									if (!n3ds_input_platform_original_model())
 #endif
 									rasterizer_model_draw(
 										shader,
@@ -514,7 +516,11 @@ static void render_model_parts(
 	long flags)
 {
 	boolean immediate = TEST_FLAG(flags, _render_model_immediate_bit);
-	short last_pass = TEST_FLAG(flags, _render_model_shadow_bit) ? _render_model_pass_solid : _render_model_pass_transparent;
+	short last_pass = (TEST_FLAG(flags, _render_model_shadow_bit)
+#ifdef HALO_N3DS
+		|| TEST_FLAG(flags, _render_model_native_og_skip_transparent_bit)
+#endif
+		) ? _render_model_pass_solid : _render_model_pass_transparent;
 	struct render_sort_filth sort_filth[MAXIMUM_PARTS_PER_MODEL_GEOMETRY+1];
 	real_point3d centroid;
 	short pass;
@@ -523,12 +529,19 @@ static void render_model_parts(
  render_model_parts_uncached(model,region_permutation_indices,skinning,object_index,geometry_detail_level_index,forced_shader_permutation_index,flags);return;
 #else
  if(render_model_no_geometry)return;
+ extern int n3ds_input_platform_original_model(void);
+ int og_original=n3ds_input_platform_original_model();
+ unsigned int og_sky_clouds=0;
  struct native_part_list *list=native_parts(model,region_permutation_indices,geometry_detail_level_index);
  if(!list){render_model_parts_uncached(model,region_permutation_indices,skinning,object_index,geometry_detail_level_index,forced_shader_permutation_index,flags);return;}
+ extern void n3ds_model_transparent_batch_begin(void);
+ extern void n3ds_model_transparent_batch_end(void);
  for(pass=_render_model_pass_solid;pass<=last_pass;++pass) {
   short sort_filth_count=0,i,j;
+  if(og_original && pass==_render_model_pass_transparent) n3ds_model_transparent_batch_begin();
   for(short entry=0;entry<list->count;++entry) {
    struct native_part *item=list->parts+entry;if(item->pass!=pass)continue;
+   (void)og_sky_clouds;
    struct model_geometry_part *part=item->part;
    struct model_shader_reference *shader_reference=item->ref;struct shader *shader=item->shader;short part_index=item->index;
    if(pass==_render_model_pass_solid && !TEST_FLAG(flags,_render_model_shadow_bit)) {
@@ -592,7 +605,7 @@ static void render_model_parts(
 									match_assert("c:\\halo\\SOURCE\\models\\models.c", 491, !TEST_FLAG(flags, _render_model_shadow_bit));
 #ifdef HALO_N3DS
 									extern int n3ds_input_platform_original_model(void);
-									if (!n3ds_input_platform_original_model() || TEST_FLAG(flags, _render_model_first_person_bit))
+									if (!n3ds_input_platform_original_model())
 #endif
 									rasterizer_model_draw(
 										shader,
@@ -630,6 +643,7 @@ static void render_model_parts(
 
    }
   }
+  if(og_original && pass==_render_model_pass_transparent) n3ds_model_transparent_batch_end();
 
 		for (i = 0; i<sort_filth_count; i++)
 		{
@@ -1218,6 +1232,11 @@ void render_model(
         } else {
             if(original) {
                 geometry_detail_level_index=0;
+                if(!TEST_FLAG(flags,_render_model_immediate_bit) &&
+                   ((!TEST_FLAG(flags,_render_model_native_unit_bit) && level_of_detail_pixels<48.f) ||
+                    (TEST_FLAG(flags,_render_model_native_unit_bit) && level_of_detail_pixels<40.f))) {
+                    flags |= FLAG(_render_model_native_og_skip_transparent_bit);
+                }
             } else {
                 geometry_detail_level_index=MIN(geometry_detail_level_index,3);
                 if(level_of_detail_pixels<64.f) geometry_detail_level_index=MIN(geometry_detail_level_index,1);
@@ -1407,7 +1426,7 @@ void render_model(
         {
             extern int n3ds_input_platform_original_model(void);
             int original_vd=n3ds_input_platform_original_model();
-            if((original_vd && !TEST_FLAG(flags, _render_model_first_person_bit) && !TEST_FLAG(flags, _render_model_immediate_bit)) ||
+            if((original_vd && !TEST_FLAG(flags, _render_model_immediate_bit)) ||
                (TEST_FLAG(flags,_render_model_native_unit_bit) && level_of_detail_pixels < 140.f))
                 model_parameters.geometry_flags |= N3DS_GEOMETRY_VERTEX_DIFFUSE;
         }

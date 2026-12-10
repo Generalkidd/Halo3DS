@@ -289,7 +289,9 @@ void n3ds_generic_model_draw(const struct shader *shader,short permutation,
         if(i || !(g->flags&8)) {u*=parameters->base_map_scale.i;v*=parameters->base_map_scale.j;}
         if(!i && (g->flags&64)) {
             real_vector3d relative;vector_from_points3d(&frame_view->camera_position,&parameters->centroid,&relative);
-            float distance=dot_product3d(&relative,&frame_view->camera_forward);u*=distance;v*=distance;
+            float distance=dot_product3d(&relative,&frame_view->camera_forward);
+            if(og_original) distance=floorf(distance*2.f+.5f)*.5f;
+            u*=distance;v*=distance;
         }
         float og_anim_time=og_original?floorf(frame_view->game_time*7.5f)*(1.f/7.5f):frame_view->game_time;
         shader_texture_animation_evaluate(&m->animation,&parameters->animation,
@@ -340,18 +342,79 @@ void n3ds_generic_model_draw(const struct shader *shader,short permutation,
         }
     }
     vertices=n3ds_gpu_chicago_allocate(count);assert(vertices);
+    float relative_origin[3]={0};if(!native.sky)n3ds_gpu_camera_origin(relative_origin);
+    /* Original 3DS: cache exact per-vertex generic sky evaluations (e.g. Halo
+     * ring) keyed on map generation, shader, count, node rotation and quantized
+     * animation time, applying exact per-frame camera translation delta. */
+    static struct {
+        unsigned int gen, count, cap, rot_hash;
+        const void *shader;
+        int per_vertex, native_lerp;
+        float anim_t, fade, node_pos[3], bounds[4];
+        struct native_chicago_vertex *verts;
+    } og_sky_pv_cache[4];
+    static unsigned int og_sky_pv_next;
+    unsigned int og_cur_gen=0, og_rot_hash=2166136261u;
+    float og_sky_pos[3]={0.f,0.f,0.f};
+    float og_sky_time=og_original?floorf(frame_view->game_time*7.5f)*(1.f/7.5f):frame_view->game_time;
+    int og_sky_cacheable=og_original && native.sky && !cube && !shield && !(g->flags&8) && count<=512 &&
+        parameters->skinning.node_matrices && parameters->skinning.node_matrix_count>0;
+    if(og_sky_cacheable) {
+        extern unsigned int n3ds_engine_cache_generation(void);
+        og_cur_gen=n3ds_engine_cache_generation();
+        const real_matrix4x3 *nm=parameters->skinning.node_matrices;
+        og_sky_pos[0]=nm[0].position.x;og_sky_pos[1]=nm[0].position.y;og_sky_pos[2]=nm[0].position.z;
+        for(short ni=0;ni<parameters->skinning.node_matrix_count;++ni) {
+            const unsigned int *w=(const unsigned int *)&nm[ni];
+            for(unsigned int wi=0;wi<10u;++wi) og_rot_hash=(og_rot_hash^w[wi])*16777619u;
+            if(ni>0) {
+                float rx=nm[ni].position.x-og_sky_pos[0],ry=nm[ni].position.y-og_sky_pos[1],rz=nm[ni].position.z-og_sky_pos[2];
+                unsigned int bx,by,bz;memcpy(&bx,&rx,4);memcpy(&by,&ry,4);memcpy(&bz,&rz,4);
+                og_rot_hash=(og_rot_hash^bx)*16777619u;
+                og_rot_hash=(og_rot_hash^by)*16777619u;
+                og_rot_hash=(og_rot_hash^bz)*16777619u;
+            }
+        }
+        for(int si=0;si<4;++si) {
+            if(og_sky_pv_cache[si].verts && og_sky_pv_cache[si].gen==og_cur_gen &&
+               og_sky_pv_cache[si].shader==shader && og_sky_pv_cache[si].count==count &&
+               og_sky_pv_cache[si].rot_hash==og_rot_hash &&
+               og_sky_pv_cache[si].per_vertex==(int)per_vertex &&
+               og_sky_pv_cache[si].native_lerp==native_lerp &&
+               og_sky_pv_cache[si].anim_t==og_sky_time && fabsf(og_sky_pv_cache[si].fade-native.fade)<0.002f) {
+                memcpy(vertices,og_sky_pv_cache[si].verts,count*sizeof(*vertices));
+                float dx=og_sky_pos[0]-og_sky_pv_cache[si].node_pos[0];
+                float dy=og_sky_pos[1]-og_sky_pv_cache[si].node_pos[1];
+                float dz=og_sky_pos[2]-og_sky_pv_cache[si].node_pos[2];
+                if(dx!=0.f || dy!=0.f || dz!=0.f) {
+                    for(unsigned int vi=0;vi<count;++vi) {
+                        vertices[vi].position[0]+=dx;
+                        vertices[vi].position[1]+=dy;
+                        vertices[vi].position[2]+=dz;
+                    }
+                }
+                if(per_vertex) {
+                    if(native_lerp) for(int m=0;m<2;++m) assert(n3ds_gpu_texture_bind(m,bake.textures[m]));
+                } else {
+                    void *tex=n3ds_gpu_generic_bake(&bake,og_sky_pv_cache[si].bounds);assert(tex);
+                    assert(n3ds_gpu_texture_bind(0,tex));
+                }
+                assert(n3ds_gpu_chicago_relative_draw(&native,vertices,count,indices,index_count));
+                return;
+            }
+        }
+    }
     const struct model_vertex_uncompressed *cached=type==5?n3ds_model_decode_stream(data,count):NULL;
     const real_vector2d scale={1,1};
     const struct native_render_vertex *posed=n3ds_model_skin_stream(cached,count,&parameters->skinning,&scale,parameters->unique_identifier);
     int hologram=g->type==0 && (g->flags&8) && !(g->flags&1) && g->blend==3 && !g->fade_mode?
         n3ds_generic_hologram(&bake):0;
     if(hologram_model_draw(hologram,&bake,native,vertices,posed,count,indices,index_count,frame_view)) return;
-    float relative_origin[3]={0};if(!native.sky)n3ds_gpu_camera_origin(relative_origin);
     /* Cinematic screen-mapped holograms: keep every posed vertex and triangle,
      * but evaluate the expensive four-map combiner once per 8x8 UV cell each
      * draw. All animation uniforms and the camera are resampled every frame.
      * Cube materials and ordinary gameplay retain full per-vertex evaluation. */
-    int coarse=per_vertex && cached && (og_original ? (!native_lerp && count>=16) : (!cube && (g->flags&8) && count>=128 && frame_view->cinematic));
+    int coarse=per_vertex && cached && !cube && (g->flags&8) && count>=128 && frame_view->cinematic;
     float shade_bounds[4]={1e30f,1e30f,-1e30f,-1e30f},shade_colors[64][4];byte shade_valid[64]={0};
     unsigned int shade_evaluations=0;
     if(coarse) {
@@ -437,6 +500,22 @@ void n3ds_generic_model_draw(const struct shader *shader,short permutation,
         }
     }
     if(per_vertex) {
+        if(og_sky_cacheable) {
+            unsigned int sslot=og_sky_pv_next++&3u;
+            if(og_sky_pv_cache[sslot].cap<count) {
+                free(og_sky_pv_cache[sslot].verts);
+                og_sky_pv_cache[sslot].verts=(malloc)(count*sizeof(*vertices));
+                og_sky_pv_cache[sslot].cap=og_sky_pv_cache[sslot].verts?count:0;
+            }
+            if(og_sky_pv_cache[sslot].verts) {
+                og_sky_pv_cache[sslot].gen=og_cur_gen;og_sky_pv_cache[sslot].shader=shader;
+                og_sky_pv_cache[sslot].count=count;og_sky_pv_cache[sslot].rot_hash=og_rot_hash;
+                og_sky_pv_cache[sslot].per_vertex=1;og_sky_pv_cache[sslot].native_lerp=native_lerp;
+                og_sky_pv_cache[sslot].anim_t=og_sky_time;og_sky_pv_cache[sslot].fade=native.fade;
+                memcpy(og_sky_pv_cache[sslot].node_pos,og_sky_pos,sizeof(og_sky_pos));
+                memcpy(og_sky_pv_cache[sslot].verts,vertices,count*sizeof(*vertices));
+            }
+        }
         if(native_lerp) for(int m=0;m<2;++m) assert(n3ds_gpu_texture_bind(m,bake.textures[m]));
         if(coarse) {
             static const void *reported[16];static unsigned int reports;
@@ -470,6 +549,23 @@ void n3ds_generic_model_draw(const struct shader *shader,short permutation,
     }
     for(unsigned int i=0;i<count;++i) for(int axis=0;axis<2;++axis)
         vertices[i].uv[0][axis]=(vertices[i].uv[0][axis]-bounds[axis])/(bounds[axis+2]-bounds[axis]);
+    if(og_sky_cacheable) {
+        unsigned int sslot=og_sky_pv_next++&3u;
+        if(og_sky_pv_cache[sslot].cap<count) {
+            free(og_sky_pv_cache[sslot].verts);
+            og_sky_pv_cache[sslot].verts=(malloc)(count*sizeof(*vertices));
+            og_sky_pv_cache[sslot].cap=og_sky_pv_cache[sslot].verts?count:0;
+        }
+        if(og_sky_pv_cache[sslot].verts) {
+            og_sky_pv_cache[sslot].gen=og_cur_gen;og_sky_pv_cache[sslot].shader=shader;
+            og_sky_pv_cache[sslot].count=count;og_sky_pv_cache[sslot].rot_hash=og_rot_hash;
+            og_sky_pv_cache[sslot].per_vertex=0;og_sky_pv_cache[sslot].native_lerp=0;
+            og_sky_pv_cache[sslot].anim_t=og_sky_time;og_sky_pv_cache[sslot].fade=native.fade;
+            memcpy(og_sky_pv_cache[sslot].node_pos,og_sky_pos,sizeof(og_sky_pos));
+            memcpy(og_sky_pv_cache[sslot].bounds,bounds,sizeof(bounds));
+            memcpy(og_sky_pv_cache[sslot].verts,vertices,count*sizeof(*vertices));
+        }
+    }
     assert(n3ds_gpu_texture_bind(0,texture));
     assert(n3ds_gpu_chicago_relative_draw(&native,vertices,count,indices,index_count));
     static const void *seen[32];static int seen_count;

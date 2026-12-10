@@ -276,6 +276,9 @@ symbols in this file:
 #include "physics/collision_usage.h"
 #include "physics/physics.h"
 #include "render/render_debug.h"
+#ifdef HALO_N3DS
+#include "render/render.h"
+#endif
 #include "scenario/scenario.h"
 #include "structures/structure_bsp_definitions.h"
 
@@ -2609,6 +2612,41 @@ static void biped_update_physics(
 		collision_flags = TEST_FLAG(physics->in_flags, _biped_physics_in_pass_through_bipeds_bit) ?
 			_collision_test_for_bipeds_passthrough_living_flags :
 			_collision_test_for_bipeds_living_flags;
+#ifdef HALO_N3DS
+		if (collision_flags == _collision_test_for_bipeds_living_flags &&
+			n3ds_input_platform_original_model() &&
+			game_connection() == _game_connection_local &&
+			!n3ds_wireless_active() && !n3ds_network_coop_active())
+		{
+			struct biped_datum *og_pb = biped_get(physics->biped_index);
+			if (og_pb->unit.player_index == NONE && og_pb->unit.actor_index != NONE &&
+				!TEST_FLAG(og_pb->object.flags, _object_movie_star_bit))
+			{
+				boolean og_pcin = cinematic_in_progress();
+				short og_pcl = og_pb->object.location.cluster_index;
+				boolean og_pnon_vis = (render.rendered_cluster_count > 0 &&
+					og_pcl >= 0 && og_pcl < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
+					!TEST_FLAG(render.visible_cluster_flags[og_pcl >> 5], og_pcl & 31));
+				real og_pd2 = 0.f;
+				if (og_pcin)
+				{
+					og_pd2 = distance_squared3d(&render.camera.position, &og_pb->object.position);
+				}
+				else
+				{
+					long og_pp0 = local_player_get_player_index(0);
+					if (og_pp0 != NONE)
+					{
+						long og_pu0 = player_get(og_pp0)->unit_index;
+						if (og_pu0 != NONE)
+							og_pd2 = distance_squared3d(&object_get(og_pu0)->object.position, &og_pb->object.position);
+					}
+				}
+				if ((!og_pcin && og_pnon_vis) || og_pd2 > (og_pcin ? 12.f * 12.f : 8.f * 8.f))
+					collision_flags = _collision_test_for_bipeds_passthrough_living_flags;
+			}
+		}
+#endif
 	}
 
 	position = physics->position;
@@ -4318,8 +4356,38 @@ boolean biped_update(
 		biped_verify_object_vectors(biped_index, "pre-turning");
 		if (!TEST_FLAG(biped->object.damage_flags, _object_dead_bit))
 		{
+#ifdef HALO_N3DS
+			int og_skip_turn = 0;
+			if (n3ds_input_platform_original_model() &&
+				game_connection() == _game_connection_local &&
+				!n3ds_wireless_active() && !n3ds_network_coop_active() &&
+				!cinematic_in_progress() &&
+				biped->unit.player_index == NONE && biped->unit.actor_index != NONE &&
+				!(definition->biped.flags & FLAG(_biped_flying_bit)) &&
+				(((unsigned long)game_time_get() + (unsigned long)DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index)) & 1u) != 0 &&
+				magnitude_squared3d(&biped->object.angular_velocity) < 0.0001f &&
+				dot_product3d(&biped->unit.desired_facing_vector, &biped->object.forward) > 0.985f)
+			{
+				long og_tp0 = local_player_get_player_index(0);
+				if (og_tp0 != NONE)
+				{
+					long og_tu0 = player_get(og_tp0)->unit_index;
+					if (og_tu0 != NONE &&
+						distance_squared3d(&object_get(og_tu0)->object.position, &biped->object.position) > 5.f * 5.f)
+					{
+						og_skip_turn = 1;
+					}
+				}
+			}
+			if (!og_skip_turn)
+			{
+				biped_update_turning(biped_index, &animation);
+				biped_verify_object_vectors(biped_index, "post-turning");
+			}
+#else
 			biped_update_turning(biped_index, &animation);
 			biped_verify_object_vectors(biped_index, "post-turning");
+#endif
 		}
 
 		CHARACTER_STAGE(1);
@@ -4331,9 +4399,11 @@ boolean biped_update(
             unsigned slot = (unsigned)biped_index & 255u;
             int crouch_steady = (!animation.crouching && biped->biped.crouch == 0.f) ||
                 (animation.crouching && biped->biped.crouch == 1.f);
+            extern boolean n3ds_bots_is_bot_player(long);
+            boolean og_bcin = cinematic_in_progress();
             int reduced = game_connection() == _game_connection_local &&
-                !n3ds_wireless_active() && !n3ds_network_coop_active() && !cinematic_in_progress() &&
-                biped->unit.player_index == NONE && biped->unit.actor_index != NONE &&
+                !n3ds_wireless_active() && !n3ds_network_coop_active() &&
+                (biped->unit.player_index == NONE ? biped->unit.actor_index != NONE : (!og_bcin && n3ds_bots_is_bot_player(biped->unit.player_index))) &&
                 !TEST_FLAG(biped->object.damage_flags, _object_dead_bit) &&
                 !TEST_FLAG(biped->object.flags, _object_no_collisions_bit) &&
                 !TEST_FLAG(biped->object.flags, _object_movie_star_bit) &&
@@ -4345,9 +4415,55 @@ boolean biped_update(
                 crouch_steady &&
                 biped->unit.melee_attack_state == _unit_melee_attack_none &&
                 !TEST_FLAG(biped->unit.control_flags, _unit_control_jump_bit) &&
-                biped->unit.animation.state <= _unit_state_move_right;
-            int step = n3ds_physics_schedule_step(&n3ds_biped_movement[slot].clock,
-                                                 biped_index, game_time_get(), reduced);
+                (biped->unit.animation.state <= _unit_state_stunned_move_right ||
+                 biped->unit.animation.state == _unit_state_hard_ping ||
+                 biped->unit.animation.state == _unit_state_ai_impulse ||
+                 biped->unit.animation.state == _unit_state_throw_grenade);
+            if (reduced) {
+                short og_cl = biped->object.location.cluster_index;
+                boolean og_non_vis = (render.rendered_cluster_count > 0 &&
+                    og_cl >= 0 && og_cl < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
+                    !TEST_FLAG(render.visible_cluster_flags[og_cl >> 5], og_cl & 31));
+                real og_d2 = 0.f;
+                if (og_bcin) {
+                    og_d2 = distance_squared3d(&render.camera.position, &biped->object.position);
+                    if (og_d2 <= 12.f * 12.f) reduced = 0;
+                } else {
+                    long og_p0 = local_player_get_player_index(0);
+                    if (og_p0 != NONE) {
+                        long og_u0 = player_get(og_p0)->unit_index;
+                        if (og_u0 != NONE) {
+                            og_d2 = distance_squared3d(&object_get(og_u0)->object.position, &biped->object.position);
+                        }
+                    }
+                }
+                if (reduced) {
+                    if (biped->unit.throttle.i == 0.f && biped->unit.throttle.j == 0.f && biped->unit.throttle.k == 0.f &&
+                        magnitude_squared3d(&biped->object.translational_velocity) < 0.0001f &&
+                        biped->biped.support_surface_index != NONE &&
+                        biped->object.recent_body_damage <= 0.f &&
+                        (biped->unit.animation.state == _unit_state_idle ||
+                         biped->unit.animation.state == _unit_state_gesture ||
+                         biped->unit.animation.state == _unit_state_turn_left ||
+                         biped->unit.animation.state == _unit_state_turn_right ||
+                         biped->unit.animation.state == _unit_state_hard_ping ||
+                         biped->unit.animation.state == _unit_state_ai_impulse ||
+                         biped->unit.animation.state == _unit_state_throw_grenade)) {
+                        reduced = 3;
+                    } else if (og_d2 > 4.5f * 4.5f || (og_non_vis && og_d2 > 2.5f * 2.5f)) {
+                        reduced = 2;
+                    }
+                }
+            }
+            int step;
+            if (reduced == 3) {
+                n3ds_biped_movement[slot].clock.valid = 0;
+                unsigned long sphase = (unsigned long)game_time_get() + (unsigned long)DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index);
+                step = ((sphase & 15u) == 0) ? 1 : 0;
+            } else {
+                step = n3ds_physics_schedule_step(&n3ds_biped_movement[slot].clock,
+                                                  biped_index, game_time_get(), reduced);
+            }
 #ifdef HALO_N3DS_PHYSICS_PROFILE
             extern void n3ds_physics_profile_step(int kind,int step);
             n3ds_physics_profile_step(0,step);
@@ -4434,12 +4550,13 @@ boolean biped_update(
 		{
 			biped_try_to_make_footsteps(biped_index);
 			biped_falling_danger(biped_index);
+			biped_check_discard(biped_index);
 		}
 #else
 		biped_try_to_make_footsteps(biped_index);
 		biped_falling_danger(biped_index);
-#endif
 		biped_check_discard(biped_index);
+#endif
 	}
 
 	CHARACTER_STAGE(3);

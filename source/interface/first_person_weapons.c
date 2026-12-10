@@ -518,6 +518,12 @@ void first_person_weapon_draw(
 						model_effect.type= _render_model_effect_type_none;
 					}
 
+#ifdef HALO_N3DS
+					{
+						extern void n3ds_model_first_person_scope_begin(void);
+						n3ds_model_first_person_scope_begin();
+					}
+#endif
 					if (first_person_weapon->weapon_node_remapping_table_valid &&
 						weapon_definition->weapon.interface_definition.first_person_model.index!=NONE)
 					{
@@ -567,6 +573,12 @@ void first_person_weapon_draw(
 							0,
 							FLAG(_render_model_first_person_bit));
 					}
+#ifdef HALO_N3DS
+					{
+						extern void n3ds_model_first_person_scope_end(void);
+						n3ds_model_first_person_scope_end();
+					}
+#endif
 				}
 			}
 		}
@@ -1096,7 +1108,26 @@ static void first_person_weapon_build_node_matrices(
 			weapon_definition->weapon.interface_definition.first_person_model.index);
 		struct animation_graph *animation_graph= animation_graph_definition_get(
 			weapon_definition->weapon.interface_definition.first_person_animations.index);
-
+#ifdef HALO_N3DS
+		extern int n3ds_input_platform_original_model(void);
+		static long og_fp_last_weapon = NONE;
+		static short og_fp_last_anim = NONE;
+		static short og_fp_last_rounds = -1;
+		static long og_fp_last_tick = -10;
+		boolean og_fp_skip_orient = FALSE;
+		if (n3ds_input_platform_original_model() &&
+			local_player_index == 0 &&
+			og_fp_last_weapon == first_person_weapon->weapon_index &&
+			og_fp_last_anim == first_person_weapon->state_animation.index &&
+			og_fp_last_rounds == weapon->weapon.magazines[0].rounds_loaded &&
+			game_time_get() >= og_fp_last_tick &&
+			game_time_get() - og_fp_last_tick <= 1 &&
+			(game_time_get() & 1) != 0)
+		{
+			og_fp_skip_orient = TRUE;
+		}
+		if (!og_fp_skip_orient)
+#endif
 		if (animation_graph->first_person_weapon_animations.count)
 		{
 			struct animation_graph_first_person_weapon_animations *first_person_weapon_animations=
@@ -1321,6 +1352,15 @@ static void first_person_weapon_build_node_matrices(
 				}
 			}
 		}
+#ifdef HALO_N3DS
+		if (!og_fp_skip_orient && local_player_index == 0)
+		{
+			og_fp_last_weapon = first_person_weapon->weapon_index;
+			og_fp_last_anim = first_person_weapon->state_animation.index;
+			og_fp_last_rounds = weapon->weapon.magazines[0].rounds_loaded;
+			og_fp_last_tick = game_time_get();
+		}
+#endif
 
 		animation_graph_node_matrices_from_orientations(
 			weapon_definition->weapon.interface_definition.first_person_animations.index,

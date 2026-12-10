@@ -257,8 +257,11 @@ void _rasterizer_model_draw(struct shader *shader,short permutation,
 {
 #ifdef HALO_N3DS_MODEL_PACKETS
     /* Preserve transparent, sky, view-space, stencil, effect and nested-widget
-     * ordering. Dynamic geometry has a shorter lifetime and remains immediate. */
-    if(scenery_batch_allowed && !first_person_active && !depth_only && !parameters.effect.type &&
+     * ordering. Dynamic geometry has a shorter lifetime and remains immediate.
+     * Original 3DS flushes single-threaded on Core 0, so bypass pose copying. */
+    extern int n3ds_input_platform_original_model(void);
+    if(!n3ds_input_platform_original_model() &&
+        scenery_batch_allowed && !first_person_active && !depth_only && !parameters.effect.type &&
         !(parameters.geometry_flags&((1u<<3)|(1u<<4)|(1u<<7))) &&
         dynamic_triangles==NONE && dynamic_vertices==NONE &&
         (shader->base.type==3 || shader->base.type==4) && count>0 &&

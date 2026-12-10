@@ -35,6 +35,13 @@ enum hud_draw_flags
 	long stack_buffer[STACK_BUFFER_LENGTH];
 	csmemset(stack_buffer, 0x62, sizeof(stack_buffer));
 and ends with this check of both its return address and its fill pattern. */
+#ifdef HALO_N3DS
+extern int n3ds_input_platform_original_model(void);
+#define hud_init_stack_buffer(buf) do { if (!n3ds_input_platform_original_model()) csmemset((buf), 0x62, sizeof(buf)); } while (0)
+#else
+#define hud_init_stack_buffer(buf) csmemset((buf), 0x62, sizeof(buf))
+#endif
+
 #define match_assert_stack_frame(file, line) \
 { \
 	short corrupt_index = check_stack_buffer(stack_buffer); \
@@ -153,6 +160,10 @@ __inline short check_stack_buffer(
 	long *buffer)
 {
 	short index;
+#ifdef HALO_N3DS
+	if (n3ds_input_platform_original_model())
+		return NONE;
+#endif
 
 	for (index = STACK_BUFFER_LENGTH-1; index>=0; index--)
 	{

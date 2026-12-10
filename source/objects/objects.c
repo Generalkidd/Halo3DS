@@ -47,6 +47,9 @@ OBJECTS.C
 #include "physics/physics.h"
 #include "physics/physics_definitions.h"
 #include "render/render_debug.h"
+#ifdef HALO_N3DS
+#include "render/render.h"
+#endif
 #include "saved games/game_state.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
@@ -2376,14 +2379,19 @@ if (!valid_real_matrix4x3(matrix)) \
 #include "engine_object_reuse.inl"
 #include "engine_float_phase.h"
 static long og_node_valid_id[MAXIMUM_OBJECTS_PER_MAP];
+static long og_fast_skip_id[MAXIMUM_OBJECTS_PER_MAP];
 static unsigned int og_node_valid_gen;
 static long og_skipped_parent_id = NONE;
+static boolean og_tick_cached, og_tick_original, og_tick_offline, og_tick_cinematic;
+static unsigned long og_tick_now;
 /* Kevin Boggs: n3ds_og_object_cache_reset */
 void n3ds_og_object_cache_reset(void)
 {
     csmemset(og_node_valid_id, 0, sizeof(og_node_valid_id));
+    csmemset(og_fast_skip_id, 0, sizeof(og_fast_skip_id));
     og_node_valid_gen = 0;
     og_skipped_parent_id = NONE;
+    og_tick_cached = FALSE;
 }
 #endif
 void object_compute_node_matrices(
@@ -3837,7 +3845,7 @@ static boolean object_update(
 		extern int n3ds_network_coop_active(void);
 		extern boolean cinematic_in_progress(void);
 		extern unsigned int n3ds_engine_cache_generation(void);
-		boolean og_original = n3ds_input_platform_original_model() != 0;
+		boolean og_original = og_tick_cached ? og_tick_original : (n3ds_input_platform_original_model() != 0);
 		boolean og_skip_nodes = FALSE;
 		boolean og_skip_funcs = FALSE;
 		boolean og_skip_lights = FALSE;
@@ -3845,37 +3853,133 @@ static boolean object_update(
 		boolean og_has_valid_nodes = FALSE;
 		if (og_original)
 		{
-			unsigned int gen = n3ds_engine_cache_generation();
-			if (og_node_valid_gen != gen)
+			if (!og_tick_cached)
 			{
-				csmemset(og_node_valid_id, 0, sizeof(og_node_valid_id));
-				og_node_valid_gen = gen;
+				unsigned int gen = n3ds_engine_cache_generation();
+				if (og_node_valid_gen != gen)
+				{
+					csmemset(og_node_valid_id, 0, sizeof(og_node_valid_id));
+					csmemset(og_fast_skip_id, 0, sizeof(og_fast_skip_id));
+					og_node_valid_gen = gen;
+				}
+			}
+			if (og_abs < MAXIMUM_OBJECTS_PER_MAP &&
+				(TEST_FLAG(object->object.flags, _object_do_not_recompute_node_matrices_bit) ||
+				 object_definition->object.model.index == NONE))
+			{
+				og_node_valid_id[og_abs] = object_index;
 			}
 			og_has_valid_nodes = (og_abs < MAXIMUM_OBJECTS_PER_MAP && og_node_valid_id[og_abs] == object_index);
 			if (og_has_valid_nodes)
 			{
-				unsigned long og_phase = (unsigned long)(game_time_get() + og_abs);
+				unsigned long og_phase = (og_tick_cached ? og_tick_now : (unsigned long)game_time_get()) + og_abs;
+				boolean og_cin_early = og_tick_cached ? og_tick_cinematic : (cinematic_in_progress() != FALSE);
+				boolean og_offline_early = (og_tick_cached ? og_tick_offline : (game_connection() == _game_connection_local &&
+					!n3ds_wireless_active() && !n3ds_network_coop_active())) &&
+					(!og_cin_early || !TEST_FLAG(object->object.flags, _object_movie_star_bit));
 				if ((object->object.type == _object_type_scenery ||
-					 object->object.type == _object_type_sound_scenery) &&
+					 object->object.type == _object_type_sound_scenery ||
+					 object->object.type == _object_type_placeholder) &&
+					object->object.parent_object_index == NONE &&
+					object->object.first_child_object_index == NONE)
+				{
+					boolean og_pure_static = (object_definition->object.animation_graph.index == NONE &&
+						object_definition->object.functions.count == 0);
+					if (og_abs < MAXIMUM_OBJECTS_PER_MAP)
+					{
+						og_fast_skip_id[og_abs] = (og_pure_static && !TEST_FLAG(object->object.flags, _object_garbage_bit))
+							? object_index : 0;
+					}
+					unsigned long sc_mask = og_pure_static ? 31u : 7u;
+					if ((og_phase & sc_mask) != 0)
+					{
+						return result;
+					}
+				}
+				else if (og_abs < MAXIMUM_OBJECTS_PER_MAP && og_fast_skip_id[og_abs] == object_index)
+				{
+					og_fast_skip_id[og_abs] = 0;
+				}
+				if (og_offline_early &&
+					(object->object.type == _object_type_light_fixture ||
+					 object->object.type == _object_type_control) &&
+					object->object.parent_object_index == NONE &&
+					object->object.first_child_object_index == NONE)
+				{
+					struct device_datum *og_early_dev = (struct device_datum *)object;
+					if (og_early_dev->device.power_velocity == 0.f &&
+						og_early_dev->device.position_velocity == 0.f &&
+						og_early_dev->device.delay_ticks == 0 &&
+						(og_phase & 7) != 0)
+					{
+						return result;
+					}
+				}
+				if (og_offline_early &&
+					(object->object.type == _object_type_weapon || object->object.type == _object_type_equipment) &&
 					object->object.parent_object_index == NONE &&
 					object->object.first_child_object_index == NONE &&
-					(og_phase & 3) != 0)
+					TEST_FLAG(object->object.flags, _object_at_rest_bit) &&
+					((struct item_datum *)object)->item.detonation_ticks == 0 &&
+					(og_phase & 15) != 0)
 				{
-					return result;
+					boolean og_item_idle = TRUE;
+					if (object->object.type == _object_type_weapon)
+					{
+						struct weapon_datum *og_w = (struct weapon_datum *)object;
+						og_item_idle = (og_w->weapon.state == _weapon_state_idle &&
+							og_w->weapon.state_timer <= 0 &&
+							og_w->weapon.heat == 0.f &&
+							og_w->weapon.integrated_light_power == 0.f &&
+							og_w->weapon.overheated_effect_index == NONE &&
+							og_w->weapon.triggers[0].state == _trigger_idle &&
+							og_w->weapon.triggers[1].state == _trigger_idle &&
+							og_w->weapon.magazines[0].state == _magazine_idle &&
+							og_w->weapon.magazines[1].state == _magazine_idle);
+					}
+					if (og_item_idle)
+					{
+						return result;
+					}
 				}
-				if (object->object.type == _object_type_biped &&
+				if (og_offline_early &&
+					object->object.type == _object_type_biped &&
 					object->object.parent_object_index == NONE &&
 					object->object.first_child_object_index == NONE &&
 					TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
 					TEST_FLAG(object->object.flags, _object_at_rest_bit) &&
 					object->object.idle_ticks > 15 &&
-					game_connection() == _game_connection_local &&
-					!n3ds_wireless_active() && !n3ds_network_coop_active() &&
-					!cinematic_in_progress() &&
-					(og_phase & 1) != 0)
+					(og_phase & 15) != 0)
 				{
 					++object->object.idle_ticks;
 					return result;
+				}
+				if (og_offline_early &&
+					!og_cin_early &&
+					object->object.type == _object_type_weapon &&
+					object->object.parent_object_index != NONE &&
+					object->object.first_child_object_index == NONE)
+				{
+					struct weapon_datum *og_hw = (struct weapon_datum *)object;
+					unsigned long hw_mask = (og_hw->weapon.state == _weapon_state_idle &&
+						og_hw->weapon.state_timer <= 0 && og_hw->weapon.heat == 0.f) ? 3u : 1u;
+					if ((og_phase & hw_mask) != 0)
+					{
+						struct object_datum *parent_obj = object_get(object->object.parent_object_index);
+						if (TEST_FLAG(_object_mask_unit, parent_obj->object.type))
+						{
+							extern boolean n3ds_bots_is_bot_player(long);
+							struct unit_datum *parent_unit = (struct unit_datum *)parent_obj;
+							if ((parent_unit->unit.player_index == NONE || n3ds_bots_is_bot_player(parent_unit->unit.player_index)) &&
+								parent_unit->unit.primary_trigger == 0.f &&
+								!TEST_FLAG(parent_unit->unit.control_flags, _unit_control_weapon_primary_trigger_bit) &&
+								!TEST_FLAG(parent_unit->unit.control_flags, _unit_control_weapon_secondary_trigger_bit) &&
+								!TEST_FLAG(parent_unit->unit.control_flags, _unit_control_weapon_reload_bit))
+							{
+								return result;
+							}
+						}
+					}
 				}
 			}
 		}
@@ -3893,23 +3997,48 @@ static boolean object_update(
 #ifdef HALO_N3DS
 		if (og_original && og_has_valid_nodes)
 		{
-			unsigned long og_phase = (unsigned long)(game_time_get() + og_abs);
+			extern boolean n3ds_bots_is_bot_player(long);
+			unsigned long og_phase = (og_tick_cached ? og_tick_now : (unsigned long)game_time_get()) + og_abs;
+			boolean og_cin = og_tick_cached ? og_tick_cinematic : (cinematic_in_progress() != FALSE);
+			boolean og_offline = (og_tick_cached ? og_tick_offline : (game_connection() == _game_connection_local &&
+				!n3ds_wireless_active() && !n3ds_network_coop_active())) &&
+				(!og_cin || !TEST_FLAG(object->object.flags, _object_movie_star_bit));
+			boolean og_is_bot = (og_offline && TEST_FLAG(_object_mask_unit, object->object.type) &&
+				((struct unit_datum *)object)->unit.player_index != NONE &&
+				n3ds_bots_is_bot_player(((struct unit_datum *)object)->unit.player_index));
 			boolean og_is_player = (TEST_FLAG(_object_mask_unit, object->object.type) &&
-				((struct unit_datum *)object)->unit.player_index != NONE);
-			boolean og_offline = (game_connection() == _game_connection_local &&
-				!n3ds_wireless_active() && !n3ds_network_coop_active() && !cinematic_in_progress());
+				((struct unit_datum *)object)->unit.player_index != NONE && !og_is_bot);
 			if (object->object.type == _object_type_scenery ||
 				object->object.type == _object_type_sound_scenery ||
+				object->object.type == _object_type_placeholder ||
 				object->object.type == _object_type_garbage ||
 				((object->object.type == _object_type_weapon || object->object.type == _object_type_equipment) &&
 				 object->object.parent_object_index == NONE &&
 				 TEST_FLAG(object->object.flags, _object_at_rest_bit)))
 			{
-				if ((og_phase & 3) != 0)
+				boolean completely_static = (object->object.parent_object_index == NONE &&
+					object_definition->object.animation_graph.index == NONE);
+				if (completely_static || (og_phase & 7) != 0)
 				{
 					og_skip_nodes = TRUE;
-					og_skip_funcs = TRUE;
+					og_skip_funcs = (object_definition->object.functions.count == 0) || ((og_phase & 7) != 0);
 					og_skip_lights = TRUE;
+				}
+			}
+			else if (TEST_FLAG(_object_mask_device, object->object.type))
+			{
+				struct device_datum *og_dev = (struct device_datum *)object;
+				if (og_dev->device.power_velocity == 0.f && og_dev->device.position_velocity == 0.f)
+				{
+					boolean static_dev = (object->object.parent_object_index == NONE &&
+						(object_definition->object.animation_graph.index == NONE ||
+						 object->object.animation.state.index == NONE));
+					if (static_dev || (og_phase & 7) != 0)
+					{
+						og_skip_nodes = TRUE;
+						og_skip_funcs = (object_definition->object.functions.count == 0) || ((og_phase & 7) != 0);
+						og_skip_lights = TRUE;
+					}
 				}
 			}
 			else if (og_offline &&
@@ -3921,15 +4050,76 @@ static boolean object_update(
 				og_skip_lights = TRUE;
 			}
 			else if (og_offline &&
+				object->object.type == _object_type_vehicle &&
+				!og_is_player &&
+				object->object.parent_object_index == NONE)
+			{
+				boolean has_human = FALSE;
+				long ch;
+				for (ch = object->object.first_child_object_index; ch != NONE; ch = object_get(ch)->object.next_object_index)
+				{
+					struct object_datum *co = object_get(ch);
+					if ((og_cin && TEST_FLAG(co->object.flags, _object_movie_star_bit)) ||
+						(TEST_FLAG(_object_mask_unit, co->object.type) &&
+						 ((struct unit_datum *)co)->unit.player_index != NONE &&
+						 !n3ds_bots_is_bot_player(((struct unit_datum *)co)->unit.player_index)))
+					{
+						has_human = TRUE;
+						break;
+					}
+				}
+				if (!has_human)
+				{
+					struct unit_datum *vu = (struct unit_datum *)object;
+					if (TEST_FLAG(object->object.flags, _object_at_rest_bit) &&
+						vu->unit.driver_object_index == NONE &&
+						vu->unit.gunner_object_index == NONE)
+					{
+						if ((og_phase & 7) != 0)
+						{
+							og_skip_nodes = TRUE;
+							og_skip_funcs = TRUE;
+							og_skip_lights = TRUE;
+						}
+					}
+					else
+					{
+						short og_cl = object->object.location.cluster_index;
+						boolean og_non_vis = (render.rendered_cluster_count > 0 &&
+							og_cl >= 0 && og_cl < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
+							!TEST_FLAG(render.visible_cluster_flags[og_cl >> 5], og_cl & 31));
+						unsigned long vmask = 0;
+						long p0 = local_player_get_player_index(0);
+						if (p0 != NONE)
+						{
+							long u0 = player_get(p0)->unit_index;
+							if (u0 != NONE)
+							{
+								real d2 = distance_squared3d(&object_get(u0)->object.position, &object->object.position);
+								if (og_non_vis || d2 > 14.f * 14.f)
+									vmask = 3;
+								else if (d2 > 7.f * 7.f)
+									vmask = 1;
+							}
+						}
+						if (vmask && (og_phase & vmask) != 0)
+						{
+							og_skip_nodes = TRUE;
+							og_skip_funcs = TRUE;
+						}
+					}
+				}
+			}
+			else if (og_offline &&
 				object->object.type == _object_type_biped &&
 				!og_is_player &&
 				object->object.parent_object_index == NONE &&
-				((struct unit_datum *)object)->unit.actor_index != NONE)
+				(((struct unit_datum *)object)->unit.actor_index != NONE || og_is_bot))
 			{
 				if (TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
 					TEST_FLAG(object->object.flags, _object_at_rest_bit))
 				{
-					if ((og_phase & 3) != 0)
+					if ((og_phase & 7) != 0)
 					{
 						og_skip_nodes = TRUE;
 						og_skip_funcs = TRUE;
@@ -3938,26 +4128,48 @@ static boolean object_update(
 				}
 				else
 				{
+					short og_cl = object->object.location.cluster_index;
+					boolean og_non_vis = (render.rendered_cluster_count > 0 &&
+						og_cl >= 0 && og_cl < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
+						!TEST_FLAG(render.visible_cluster_flags[og_cl >> 5], og_cl & 31));
 					unsigned long mask = 1;
-					long p0 = local_player_get_player_index(0);
-					if (p0 != NONE)
+					if (og_cin)
 					{
-						long u0 = player_get(p0)->unit_index;
-						if (u0 != NONE)
+						real d2 = distance_squared3d(&render.camera.position, &object->object.position);
+						if (d2 <= 12.f * 12.f)
+							mask = 0;
+						else if (og_non_vis || d2 > 24.f * 24.f)
+							mask = 15;
+						else
+							mask = 7;
+					}
+					else
+					{
+						long p0 = local_player_get_player_index(0);
+						if (p0 != NONE)
 						{
-							struct object_datum *po = object_get(u0);
-							if (distance_squared3d(&po->object.position, &object->object.position) > 22.f * 22.f)
-								mask = 3;
+							long u0 = player_get(p0)->unit_index;
+							if (u0 != NONE)
+							{
+								struct object_datum *po = object_get(u0);
+								real d2 = distance_squared3d(&po->object.position, &object->object.position);
+								if (og_non_vis && d2 > 6.f * 6.f)
+									mask = 15;
+								else if (d2 > 8.f * 8.f || (og_non_vis && d2 > 3.5f * 3.5f))
+									mask = 7;
+								else if (d2 > 4.f * 4.f)
+									mask = 3;
+							}
 						}
 					}
-					if ((og_phase & mask) != 0)
+					if (mask && (og_phase & mask) != 0)
 					{
 						og_skip_nodes = TRUE;
 						og_skip_funcs = TRUE;
 					}
 				}
 			}
-			if (!og_is_player && object->object.type != _object_type_projectile && (og_phase & 3) != 0)
+			if (!og_is_player && object->object.type != _object_type_projectile && (og_phase & 7) != 0)
 			{
 				og_skip_lights = TRUE;
 			}
@@ -4539,6 +4751,31 @@ void objects_update(
 	boolean dont_update_object = ((game_time_get()&1)!=0) && game_players_are_double_speed();
 
 	profile_enter(section);
+#ifdef HALO_N3DS
+	{
+		extern int n3ds_input_platform_original_model(void);
+		extern int n3ds_wireless_active(void);
+		extern int n3ds_network_coop_active(void);
+		extern boolean cinematic_in_progress(void);
+		extern unsigned int n3ds_engine_cache_generation(void);
+		og_tick_original = (n3ds_input_platform_original_model() != 0);
+		if (og_tick_original)
+		{
+			unsigned int gen = n3ds_engine_cache_generation();
+			if (og_node_valid_gen != gen)
+			{
+				csmemset(og_node_valid_id, 0, sizeof(og_node_valid_id));
+				csmemset(og_fast_skip_id, 0, sizeof(og_fast_skip_id));
+				og_node_valid_gen = gen;
+			}
+			og_tick_offline = (game_connection() == _game_connection_local &&
+				!n3ds_wireless_active() && !n3ds_network_coop_active());
+			og_tick_cinematic = (cinematic_in_progress() != FALSE);
+			og_tick_now = (unsigned long)game_time_get();
+		}
+		og_tick_cached = TRUE;
+	}
+#endif
 
 	object_globals->active_garbage_object_count = 0;
 	
@@ -4608,6 +4845,16 @@ void objects_update(
 					TEST_FLAG(_object_mask_unit, object_header->type) &&
 					unit_get(object_index)->unit.player_index!=NONE)
 				{
+#ifdef HALO_N3DS
+					if (og_tick_original &&
+						!TEST_FLAG(object_header->flags, _object_header_do_not_update_bit) &&
+						og_fast_skip_id[i] == object_index &&
+						((og_tick_now + (unsigned long)i) & 31u) != 0)
+					{
+						++i;
+						continue;
+					}
+#endif
 					object_update(object_index);
 				}
 			}
@@ -4620,6 +4867,16 @@ void objects_update(
 	{
 		if (object_header->identifier)
 		{
+#ifdef HALO_N3DS
+			if (og_tick_original &&
+				!(object_header->flags & (FLAG(_object_header_do_not_update_bit) |
+					FLAG(_object_header_being_created_bit) |
+					FLAG(_object_header_being_deleted_bit))))
+			{
+				++i;
+				continue;
+			}
+#endif
 			SET_FLAG(object_header->flags, _object_header_do_not_update_bit, FALSE);
 
 			if (TEST_FLAG(object_header->flags, _object_header_being_created_bit))
@@ -4675,6 +4932,9 @@ void objects_update(
 #endif
         memset(native_object_type_ticks,0,sizeof(native_object_type_ticks));memset(native_object_type_counts,0,sizeof(native_object_type_counts));
     }
+#endif
+#ifdef HALO_N3DS
+	og_tick_cached = FALSE;
 #endif
 	profile_exit(section);
 

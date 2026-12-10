@@ -12,6 +12,9 @@ boolean rasterizer_set_texture_bitmap_data(short stage,const struct bitmap_data 
 void rasterizer_set_framebuffer_blend_function(short mode);
 static struct rasterizer_dynamic_screen_geometry_parameters parameters;
 static int active;
+enum { OG_TEXT_BATCH_MAX=64 };
+static struct native_text_vertex og_text_batch[OG_TEXT_BATCH_MAX*4];
+static unsigned int og_text_quads;
 int n3ds_engine_text_active(void) { return active; }
 static unsigned int channel(real value)
 {
@@ -40,6 +43,7 @@ void rasterizer_text_begin(const struct rasterizer_dynamic_screen_geometry_param
         assert(n3ds_gpu_text_begin(bounds->x1-bounds->x0,bounds->y1-bounds->y0,rgba,input->point_sampled,input->map_wrapped[0]));
     }
     rasterizer_set_framebuffer_blend_function(input->framebuffer_blend_function);
+    og_text_quads=0;
     active=1;
 }
 void rasterizer_text_draw_character(const struct dynamic_screen_vertex *vertices)
@@ -62,9 +66,26 @@ void rasterizer_text_draw_character(const struct dynamic_screen_vertex *vertices
         output[i].color[2]=(color&255)/255.f;
         output[i].color[3]=(color>>24)/255.f;
     }
+    extern int n3ds_input_platform_original_model(void);
+    if(n3ds_input_platform_original_model()) {
+        if(og_text_quads>=OG_TEXT_BATCH_MAX) {
+            assert(n3ds_gpu_text_draw_many(og_text_batch,og_text_quads));
+            og_text_quads=0;
+        }
+        memcpy(&og_text_batch[og_text_quads*4],output,sizeof(output));
+        ++og_text_quads;
+        return;
+    }
     assert(n3ds_gpu_text_draw(output));
 }
 void rasterizer_text_end(void)
 {
-    if(active) { active=0; n3ds_hud_restore_after_quad(); }
+    if(active) {
+        if(og_text_quads) {
+            assert(n3ds_gpu_text_draw_many(og_text_batch,og_text_quads));
+            og_text_quads=0;
+        }
+        active=0;
+        n3ds_hud_restore_after_quad();
+    }
 }

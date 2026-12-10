@@ -2363,6 +2363,27 @@ short ai_test_line_of_sight(
 			FLAG(_collision_test_back_facing_surfaces_bit) |
 			FLAG(_collision_test_structure_bit);
 	}
+#ifdef HALO_N3DS
+	{
+		extern int n3ds_input_platform_original_model(void);
+		extern int n3ds_wireless_active(void);
+		extern int n3ds_network_coop_active(void);
+		extern boolean cinematic_in_progress(void);
+		if (n3ds_input_platform_original_model() &&
+			game_connection() == _game_connection_local &&
+			!n3ds_wireless_active() && !n3ds_network_coop_active() &&
+			!cinematic_in_progress())
+		{
+			mode = _ai_line_of_sight_normal;
+			if (!test_line_of_fire && distance_squared3d(p0, p1) > 10.0f * 10.0f)
+			{
+				collision_flags &= ~(
+					FLAG(_collision_test_objects_bipeds_bit) |
+					FLAG(_collision_test_objects_scenery_bit));
+			}
+		}
+	}
+#endif
 
 	if (test_line_of_fire)
 		SET_FLAG(collision_flags, _collision_test_ignore_breakable_surfaces_bit, TRUE);

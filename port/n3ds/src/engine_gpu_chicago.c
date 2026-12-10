@@ -228,8 +228,9 @@ static void *bake_material(const struct native_generic_material *m,const float b
     /* PICA requires an 8x8 texture. Shade generic materials on a coarser
      * grid, then expand each sample; model meters retain their full grid. */
     extern int n3ds_input_platform_original_model(void);
-    int og_original_bake=n3ds_input_platform_original_model() && meter!=1 && meter!=3;
-    unsigned int samples=(meter==1 || meter==3)?BAKE_SIZE:(og_original_bake?4u:NATIVE_GENERIC_SAMPLE_SIZE);
+    int og_model=n3ds_input_platform_original_model();
+    int og_original_bake=og_model && meter!=3;
+    unsigned int samples=(meter==3)?BAKE_SIZE:(meter==1?(og_model?8u:BAKE_SIZE):(og_original_bake?4u:NATIVE_GENERIC_SAMPLE_SIZE));
     bake_texels+=samples*samples;
     unsigned int block=BAKE_SIZE/samples;
     int shield=n3ds_generic_shield(m);
@@ -426,7 +427,9 @@ static int chicago_command_prepare(struct native_chicago_command *p,
         m->meter || m->vertex_color || m->generic_lit_lerp || m->shield_mask)) return 0;
     if(m->sky && !n3ds_gpu_sky_projection((float *)&p->projection)) return 0;
     if((relative || gpu_vertices) && !m->sky && !n3ds_gpu_model_projection((float *)&p->projection,p->origin))return 0;
-    for(unsigned int i=0;i<index_count;++i) if(indices[i]>=vertex_count) return 0;
+    extern int n3ds_input_platform_original_model(void);
+    if(!gpu_vertices || !n3ds_input_platform_original_model())
+        for(unsigned int i=0;i<index_count;++i) if(indices[i]>=vertex_count) return 0;
     for(int i=0;i<m->maps-1;++i)
         if(!n3ds_chicago_native_function(m->color_function[i]) || !n3ds_chicago_native_function(m->alpha_function[i])) return 0;
     for(int i=0;i<m->maps;++i) {
@@ -590,7 +593,10 @@ static int chicago_command_execute_draw(const struct native_chicago_command *p,c
         skinned?sizeof(struct native_skin_vertex):sizeof(struct native_render_vertex),skinned?4:3,skinned?0x3210:0x210):
         n3ds_gpu_indexed_draw(vertices,indices,index_count,sizeof(*vertices),5,0x43210);
     for(int i=0;i<m->maps && !m->vertex_color;++i) n3ds_gpu_texture_bind_snapshot(i,p->textures[i],p->sampler+i);
-    n3ds_gpu_world_state_restore();
+    {
+        extern int n3ds_model_transparent_batch_active(void);
+        if(!n3ds_model_transparent_batch_active()) n3ds_gpu_world_state_restore();
+    }
     return result;
 }
 

@@ -203,4 +203,5 @@ void halo_engine_model_fixture_draw(void);
 void n3ds_engine_geometry_flush(void);
 unsigned int n3ds_engine_geometry_count(void);
 int halo_engine_render_tests(void);
+void n3ds_gpu_bottom_ensure_cleared(void);
 #endif

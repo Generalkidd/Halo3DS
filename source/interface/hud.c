@@ -1169,6 +1169,10 @@ void hud_draw_screen(
 		if (!game_time_get_paused() &&
 			render.local_player_index == local_player_get_next(NONE))
 		{
+#ifdef HALO_N3DS
+			extern int n3ds_input_platform_original_model(void);
+			if (!n3ds_input_platform_original_model() || (game_time_get() & 1) == 0)
+#endif
 			motion_sensor_tick();
 		}
 
@@ -1182,12 +1186,23 @@ void hud_draw_screen(
 				hud_show_action_response(player_index);
 				hud_play_unit_sounds(player, hud_scripted_globals->show_hud);
 				#ifdef HALO_N3DS
-				n3ds_hud_screen(1);
-				n3ds_gpu_hud_layout(2);
-				#endif
+				{
+					extern int n3ds_hud_bottom_skip_active(void);
+					extern void n3ds_hud_mark_visible(void);
+					if (n3ds_hud_bottom_skip_active())
+					{
+						n3ds_hud_mark_visible();
+					}
+					else
+					{
+						n3ds_hud_screen(1);
+						n3ds_gpu_hud_layout(2);
+						hud_render_unit_interface(player);
+						n3ds_hud_screen(0);
+					}
+				}
+				#else
 				hud_render_unit_interface(player);
-				#ifdef HALO_N3DS
-				n3ds_hud_screen(0);
 				#endif
 				hud_render_nav_points(render.local_player_index);
 				hud_render_damage_indicators(render.local_player_index);

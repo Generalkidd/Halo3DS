@@ -137,6 +137,9 @@ struct combat_bot_state
 	struct path_result route;
 	real_point3d avoid_point;
 	long avoid_until_tick;
+	struct player_action cached_action;
+	long cached_action_tick;
+	boolean cached_action_valid;
 };
 
 static struct combat_bot_state combat_bot_states[MAXIMUM_NUMBER_OF_PLAYERS];
@@ -786,6 +789,27 @@ void n3ds_bots_fill_action(short queue_index, short identifier,
 		state->route_last_tick = -1000;
 	}
 	state->last_tick = tick;
+	{
+		extern int n3ds_input_platform_original_model(void);
+		extern int n3ds_wireless_active(void);
+		extern int n3ds_network_coop_active(void);
+		if (n3ds_input_platform_original_model() &&
+			game_connection() == _game_connection_local &&
+			!n3ds_wireless_active() && !n3ds_network_coop_active() &&
+			state->last_unit_index == bot->unit_index &&
+			state->cached_action_valid &&
+			state->cached_action_tick == tick - 1 &&
+			(((unsigned long)(tick + queue_index)) & 1u) != 0)
+		{
+			*action = state->cached_action;
+			action->control_flags &= ~(
+				FLAG(_unit_control_action_bit) |
+				FLAG(_unit_control_swap_weapons_bit) |
+				FLAG(_unit_control_jump_bit) |
+				FLAG(_unit_control_throw_grenade_bit));
+			return;
+		}
+	}
 	if (state->last_unit_index != bot->unit_index)
 	{
 		/* A new datum marks a new spawn, including the first one. Use the
@@ -1436,6 +1460,9 @@ void n3ds_bots_fill_action(short queue_index, short identifier,
 			}
 		}
 	}
+	state->cached_action = *action;
+	state->cached_action_tick = tick;
+	state->cached_action_valid = TRUE;
 	if (queue_index < 5 && tick % 300 == 0)
 		platform_log("combat bot: tick %ld player %d mode %d pos %.2f %.2f %.2f target %.2f %.2f %.2f distance %.2f move %.2f fire %.2f",
 			tick, queue_index, mode, bot_position.x, bot_position.y,
@@ -1463,6 +1490,17 @@ static boolean n3ds_bots_is_registered(short queue_index, short identifier)
 	player_index = n3ds_bot_players[queue_index];
 	return player_index != NONE &&
 		(short)((unsigned long)player_index >> 16) == identifier;
+}
+
+/* Kevin Boggs: n3ds_bots_is_bot_player - New3DS integration. */
+boolean n3ds_bots_is_bot_player(long player_index)
+{
+	short queue_index;
+	if (player_index == NONE)
+		return FALSE;
+	queue_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
+	return queue_index >= 0 && queue_index < MAXIMUM_NUMBER_OF_PLAYERS &&
+		n3ds_bot_players[queue_index] == player_index;
 }
 
 static short n3ds_menu_bot_count=-1;

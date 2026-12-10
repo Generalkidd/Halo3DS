@@ -50,7 +50,8 @@ static int resolution_policy_step_profile(struct resolution_policy *p,float work
   p->trial_time+=elapsed;
   if(p->trial_time<650)return p->level;
   int accepted;
-  if(p->trial>0)accepted=((!original || p->prior_wait>=2.f) && p->prior_gpu-p->gpu>=fmaxf(1.f,p->prior_gpu*.05f)) ||
+  if(p->trial>0)accepted=(original && p->work>limit) ||
+      ((!original || p->prior_wait>=2.f) && p->prior_gpu-p->gpu>=fmaxf(1.f,p->prior_gpu*.05f)) ||
       (p->prior_work-p->work>=fmaxf(1.f,p->prior_work*.03f)) ||
       (original && p->prior_prepare-p->prepare>=fmaxf(1.f,p->prior_prepare*.05f));
   else accepted=p->work<=limit ||
@@ -93,7 +94,9 @@ static int resolution_policy_step_profile(struct resolution_policy *p,float work
    float ratio=resolution_pixels[p->level-1]/resolution_pixels[p->level];
    float predicted=p->work+p->gpu*(ratio-1.f);
    if(original)predicted+=p->prepare*(sqrtf(ratio)-1.f);
-   int spare=(p->work<limit-3.f && predicted<=limit-3.f) ||
+   float up_limit=original?27.5f:(limit-3.f);
+   float pred_limit=original?31.0f:(limit-3.f);
+   int spare=(p->work<up_limit && predicted<=pred_limit) ||
        (!original && p->wait<1.f && p->gpu*ratio<busy*.65f);
    if(spare){p->headroom+=elapsed;if(p->headroom>=2000.f)resolution_trial(p,p->level-1);}
    else p->headroom=0;

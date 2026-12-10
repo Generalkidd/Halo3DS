@@ -1877,19 +1877,20 @@ void n3ds_structure_visibility_compute(void)
         struct native_visibility_view_cache_entry *candidate=&native_visibility_view_cache[i];
         if(candidate->valid && candidate->bsp==bsp &&
             candidate->scenario_index==global_scenario_index && candidate->bsp_tag_index==bsp_tag &&
-            candidate->frame_index<=render.frame_index && render.frame_index-candidate->frame_index<=1 &&
+            candidate->frame_index<=render.frame_index && render.frame_index-candidate->frame_index<=(og_original?3:1) &&
             candidate->cluster_index==render.cluster_index && candidate->use_pvs==structures_use_pvs_for_vs) {
-            if(!csmemcmp(&candidate->camera,&render.camera,sizeof(render.camera)) &&
+            if(render.frame_index-candidate->frame_index<=1 &&
+               !csmemcmp(&candidate->camera,&render.camera,sizeof(render.camera)) &&
                !csmemcmp(&candidate->frustum,&render.frustum,sizeof(render.frustum))) {
                 entry=candidate;break;
             }
-            if(og_original && render.frame_index-candidate->frame_index==1 &&
+            if(og_original && render.frame_index-candidate->frame_index>=1 &&
                candidate->camera.vertical_field_of_view==render.camera.vertical_field_of_view) {
                 real dx=render.camera.position.x-candidate->camera.position.x;
                 real dy=render.camera.position.y-candidate->camera.position.y;
                 real dz=render.camera.position.z-candidate->camera.position.z;
                 real dot=dot_product3d(&render.camera.forward,&candidate->camera.forward);
-                if(dx*dx+dy*dy+dz*dz<0.1225f && dot>0.9985f) {
+                if(dx*dx+dy*dy+dz*dz<0.25f && dot>0.996f) {
                     entry=candidate;og_approx_reuse=1;break;
                 }
             }

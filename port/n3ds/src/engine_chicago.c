@@ -364,14 +364,21 @@ void n3ds_chicago_model_draw(const struct shader *shader,short permutation,
     /* Angular fading also occurs on alpha-blended level light volumes. */
     assert(material->fade_source>=0 && material->fade_source<=4);
     extern int n3ds_input_platform_original_model(void);
-    long map_limit=n3ds_input_platform_original_model()?MIN(material->maps.count,3):material->maps.count;
+    int og_chicago=n3ds_input_platform_original_model();
+    int is_sky_chicago=!!(parameters->geometry_flags&(1u<<4));
+    long map_limit=og_chicago?MIN(material->maps.count,is_sky_chicago?3:2):material->maps.count;
     boolean four=map_limit==4;
     /* Subtraction and alpha interpolation fit one native TEV stage each.
-     * Biased adds and four-map materials retain the bounded bake. */
+     * Biased adds and four-map materials retain the bounded bake on New 3DS
+     * and on sky shaders; Original 3DS clamps non-sky non-native stage
+     * functions to base TEV without baking. */
     if(!generic) for(m=0;m<map_limit-1;++m) {
         const struct chicago_map *map=TAG_BLOCK_GET_ELEMENT(&material->maps,m,struct chicago_map);
         assert(n3ds_cache_resolve(view,map,sizeof(*map))==map);
-        if(!n3ds_chicago_native_function(map->color_function) || !n3ds_chicago_native_function(map->alpha_function)) four=TRUE;
+        if(!n3ds_chicago_native_function(map->color_function) || !n3ds_chicago_native_function(map->alpha_function)) {
+            if(og_chicago && !is_sky_chicago) { map_limit=m+1; break; }
+            four=TRUE;
+        }
     }
     native.maps=four?1:map_limit; native.blend=material->blend;
     native.alpha_test=!!(material->flags&1); native.two_sided=!!(material->flags&4);

@@ -506,6 +506,11 @@ void render_contrails(
 	if (render_contrails_enabled)
 	{
 		long contrail_index;
+#ifdef HALO_N3DS
+		extern int n3ds_input_platform_original_model(void);
+		int og_contrail_limit = n3ds_input_platform_original_model() ? 8 : 0;
+		int og_contrails_drawn = 0;
+#endif
 
 		for (contrail_index = data_next_index(contrail_data, NONE);
 			contrail_index != NONE;
@@ -521,6 +526,26 @@ void render_contrails(
 				if (((1 << definition->render_type) & render_mode_flags) &&
 					contrail->contrail_point_counts[instance_index] >= 2)
 				{
+#ifdef HALO_N3DS
+					if (og_contrail_limit)
+					{
+						if (og_contrails_drawn >= og_contrail_limit)
+							return;
+						long fp_idx = contrail->first_contrail_point_indices[instance_index];
+						if (fp_idx != NONE)
+						{
+							struct contrail_point_datum *fp = datum_get(contrail_point_data, fp_idx);
+							real_vector3d delta;
+							vector_from_points3d(&render.camera.position, &fp->position, &delta);
+							if (magnitude_squared3d(&delta) > 18.f * 18.f ||
+								dot_product3d(&delta, &render.camera.forward) < -2.f)
+							{
+								continue;
+							}
+						}
+						++og_contrails_drawn;
+					}
+#endif
 					render_contrail(contrail, definition, instance_index);
 				}
 			}

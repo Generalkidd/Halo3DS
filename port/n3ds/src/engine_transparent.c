@@ -415,9 +415,15 @@ void rasterizer_transparent_geometry_group_draw(struct transparent_geometry_grou
     (void)dirty; /* The native path reinstalls complete base-material state. */
     assert(drawing && group);
     if(!rasterizer_transparent_geometry_get_group_pending_status(group)) return;
+#ifdef HALO_N3DS_STRIP_DIAGNOSTICS
+    extern int n3ds_input_platform_original_model(void);
+    int og_skip_prof = n3ds_input_platform_original_model();
+#else
+    int og_skip_prof = 0;
+#endif
     unsigned int bucket=group->shader?(unsigned int)group->shader->base.type:0;
     if(bucket>=12) bucket=11;
-    long long begin=n3ds_engine_ticks();
+    long long begin=og_skip_prof?0:n3ds_engine_ticks();
     if(!group->shader || group->shader->base.type!=1) effect_close();
     if(!group->shader) {
         /* Original widget submissions intentionally have no material. Their
@@ -431,13 +437,21 @@ void rasterizer_transparent_geometry_group_draw(struct transparent_geometry_grou
         n3ds_water_bsp_draw(group);
     else n3ds_model_draw_group(group);
     rasterizer_transparent_geometry_set_group_pending_status(group,FALSE);
-    material_ticks[bucket]+=n3ds_engine_ticks()-begin;
-    ++material_calls[bucket];
+    if(!og_skip_prof) {
+        material_ticks[bucket]+=n3ds_engine_ticks()-begin;
+        ++material_calls[bucket];
+    }
 }
 void n3ds_transparent_draw_queued(void)
 {
     struct transparent_geometry_group *group;
     long last_source=0;short last_effect=0;
+#ifdef HALO_N3DS_STRIP_DIAGNOSTICS
+    extern int n3ds_input_platform_original_model(void);
+    int og_skip_prof = n3ds_input_platform_original_model();
+#else
+    int og_skip_prof = 0;
+#endif
     rasterizer_sort_external();
     rasterizer_transparent_geometry_groups_begin();
     group=rasterizer_transparent_geometry_first_group();
@@ -454,17 +468,19 @@ void n3ds_transparent_draw_queued(void)
         rasterizer_transparent_geometry_group_draw(group,FALSE);
         last_source=group->source_object_index;last_effect=group->effect.type;
     }
-    long long flush_stamp=n3ds_engine_ticks();
+    long long flush_stamp=og_skip_prof?0:n3ds_engine_ticks();
     rasterizer_transparent_geometry_groups_end();
-    material_ticks[1]+=n3ds_engine_ticks()-flush_stamp;
-    if(++material_frames%30==0) {
-        double scale=1000.0/(30.0*n3ds_engine_tick_frequency());
-        for(unsigned int i=0;i<12;++i) if(material_calls[i]) {
-            char text[160];
-            snprintf(text,sizeof(text),"MATERIAL PROFILE: frame=%u type=%u calls=%u ms=%.3f",material_frames,i,material_calls[i],material_ticks[i]*scale);
-            n3ds_log(text);
+    if(!og_skip_prof) {
+        material_ticks[1]+=n3ds_engine_ticks()-flush_stamp;
+        if(++material_frames%30==0) {
+            double scale=1000.0/(30.0*n3ds_engine_tick_frequency());
+            for(unsigned int i=0;i<12;++i) if(material_calls[i]) {
+                char text[160];
+                snprintf(text,sizeof(text),"MATERIAL PROFILE: frame=%u type=%u calls=%u ms=%.3f",material_frames,i,material_calls[i],material_ticks[i]*scale);
+                n3ds_log(text);
+            }
+            memset(material_ticks,0,sizeof(material_ticks));
+            memset(material_calls,0,sizeof(material_calls));
         }
-        memset(material_ticks,0,sizeof(material_ticks));
-        memset(material_calls,0,sizeof(material_calls));
     }
 }

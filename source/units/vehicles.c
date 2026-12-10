@@ -1272,6 +1272,12 @@ static real_vector3d *compute_acceleration(
 static void create_ghost_effect(
 	long vehicle_index)
 {
+#ifdef HALO_N3DS
+	extern int n3ds_input_platform_original_model(void);
+	if (n3ds_input_platform_original_model() &&
+		(((unsigned long)game_time_get() + (unsigned long)DATUM_INDEX_TO_ABSOLUTE_INDEX(vehicle_index)) & 7u) != 0)
+		return;
+#endif
 	struct vehicle_datum *vehicle = vehicle_datum_get(vehicle_index);
 	struct vehicle_definition *definition = vehicle_specific_definition_get(
 		vehicle->definition_index);
@@ -1344,6 +1350,11 @@ static void create_ghost_effect(
 static void create_pelican_effect(
 	long vehicle_index)
 {
+#ifdef HALO_N3DS
+	extern int n3ds_input_platform_original_model(void);
+	if (n3ds_input_platform_original_model())
+		return;
+#endif
 	struct vehicle_datum *vehicle = vehicle_datum_get(vehicle_index);
 	struct vehicle_definition *definition = vehicle_specific_definition_get(
 		vehicle->definition_index);
@@ -1673,6 +1684,22 @@ static boolean update_suspension(
 	struct vehicle_datum *vehicle = vehicle_datum_get(vehicle_index);
 	struct vehicle_definition *definition = vehicle_specific_definition_get(
 		vehicle->definition_index);
+#ifdef HALO_N3DS
+	extern int n3ds_input_platform_original_model(void);
+	extern int n3ds_wireless_active(void);
+	extern int n3ds_network_coop_active(void);
+	extern boolean cinematic_in_progress(void);
+	if (n3ds_input_platform_original_model() &&
+		game_connection() == _game_connection_local &&
+		!n3ds_wireless_active() && !n3ds_network_coop_active())
+	{
+		if (vehicle->vehicle.airborne_ticks > 2)
+			return FALSE;
+		if (!cinematic_in_progress() && vehicle->unit.player_index == NONE &&
+			(((unsigned long)game_time_get() + (unsigned long)DATUM_INDEX_TO_ABSOLUTE_INDEX(vehicle_index)) & 3u) != 0)
+			return FALSE;
+	}
+#endif
 
 	if (definition->unit.object.animation_graph.index!=NONE)
 	{
@@ -1861,6 +1888,12 @@ static void create_slipping_effects(
 	struct powered_mass_point_datum *state,
 	struct mass_point_datum *mass_points)
 {
+#ifdef HALO_N3DS
+	extern int n3ds_input_platform_original_model(void);
+	if (n3ds_input_platform_original_model() &&
+		(((unsigned long)game_time_get() + (unsigned long)DATUM_INDEX_TO_ABSOLUTE_INDEX(vehicle_index)) & 7u) != 0)
+		return;
+#endif
 	struct vehicle_datum *vehicle = vehicle_datum_get(vehicle_index);
 	struct vehicle_definition *definition = vehicle_specific_definition_get(
 		vehicle->definition_index);
@@ -2650,33 +2683,70 @@ boolean vehicle_update(
 		_collision_user_vehicles;
 
 #ifdef HALO_N3DS_PHYSICS_15HZ
-    /* New 3DS and all player-occupied or flying vehicles retain 30 Hz integration.
-     * Original 3DS offline non-cinematic unoccupied/AI ground vehicles step at 15 Hz. */
+    /* New 3DS and all human-occupied or flying vehicles retain 30 Hz integration.
+     * Original 3DS offline non-cinematic unoccupied/AI/bot ground & hover vehicles
+     * step at 15 Hz, and resting Shade turrets check equilibrium sparsely at step=1. */
+    extern boolean n3ds_bots_is_bot_player(long);
     int reduced = 0;
+    int og_turret_sleep = 0;
     if (n3ds_input_platform_original_model() &&
         game_connection() == _game_connection_local &&
         !n3ds_wireless_active() && !n3ds_network_coop_active() &&
         !cinematic_in_progress() &&
-        vehicle->unit.player_index == NONE &&
-        vehicle->vehicle.on_ground_ticks > 2 &&
+        (vehicle->unit.player_index == NONE || n3ds_bots_is_bot_player(vehicle->unit.player_index)) &&
+        (vehicle->vehicle.on_ground_ticks > 2 ||
+         (definition->vehicle_type == _vehicle_type_human_plane &&
+          vehicle->vehicle.airborne_ticks > 2) ||
+         ((definition->vehicle_type == _vehicle_type_alien_scout ||
+           definition->vehicle_type == _vehicle_type_turret) &&
+          vehicle->vehicle.airborne_ticks <= 2)) &&
         (definition->vehicle_type == _vehicle_type_human_tank ||
          definition->vehicle_type == _vehicle_type_human_jeep ||
-         definition->vehicle_type == _vehicle_type_alien_scout))
+         definition->vehicle_type == _vehicle_type_human_plane ||
+         definition->vehicle_type == _vehicle_type_alien_scout ||
+         definition->vehicle_type == _vehicle_type_turret))
     {
         int has_player = 0;
         for (long child = vehicle->object.first_child_object_index; child != NONE; child = object_get(child)->object.next_object_index)
         {
             struct object_datum *co = object_get(child);
-            if (TEST_FLAG(_object_mask_unit, co->object.type) && ((struct unit_datum *)co)->unit.player_index != NONE)
+            if (TEST_FLAG(_object_mask_unit, co->object.type) &&
+                ((struct unit_datum *)co)->unit.player_index != NONE &&
+                !n3ds_bots_is_bot_player(((struct unit_datum *)co)->unit.player_index))
             {
                 has_player = 1;
                 break;
             }
         }
-        if (!has_player) reduced = 1;
+        if (!has_player)
+        {
+            reduced = 1;
+            if (definition->vehicle_type == _vehicle_type_turret &&
+                vehicle->vehicle.airborne_ticks <= 2 &&
+                magnitude_squared3d(&vehicle->object.translational_velocity) < 0.0001f &&
+                magnitude_squared3d(&vehicle->object.angular_velocity) < 0.0004f &&
+                magnitude_squared3d(&vehicle->vehicle.collision_force) == 0.f &&
+                magnitude_squared3d(&vehicle->vehicle.collision_torque) == 0.f)
+            {
+                unsigned long tmask = (vehicle->unit.driver_object_index == NONE &&
+                    vehicle->unit.gunner_object_index == NONE) ? 7u : 3u;
+                unsigned long tphase = (unsigned long)game_time_get() +
+                    (unsigned long)DATUM_INDEX_TO_ABSOLUTE_INDEX(vehicle_index);
+                og_turret_sleep = ((tphase & tmask) != 0) ? 1 : 2;
+            }
+        }
     }
-    int step = n3ds_physics_schedule_step(&n3ds_vehicle_clocks[(unsigned)vehicle_index & 63u],
-                                         vehicle_index, game_time_get(), reduced);
+    int step;
+    if (og_turret_sleep)
+    {
+        n3ds_vehicle_clocks[(unsigned)vehicle_index & 63u].valid = 0;
+        step = (og_turret_sleep == 2) ? 1 : 0;
+    }
+    else
+    {
+        step = n3ds_physics_schedule_step(&n3ds_vehicle_clocks[(unsigned)vehicle_index & 63u],
+                                          vehicle_index, game_time_get(), reduced);
+    }
 #ifdef HALO_N3DS_PHYSICS_PROFILE
     extern void n3ds_physics_profile_step(int kind,int step);
     n3ds_physics_profile_step(1,step);

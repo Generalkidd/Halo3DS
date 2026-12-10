@@ -16,6 +16,8 @@ struct native_menu_plasma {
     int point,wrap[3],blend;
 };
 void n3ds_hud_screen(int bottom);
+int n3ds_hud_bottom_skip_active(void);
+void n3ds_hud_mark_visible(void);
 void n3ds_hud_medals_reset(void);
 void n3ds_hud_medal_record(long player_index,short multiple_kills,short kills_in_a_row);
 int n3ds_hud_medal_count(long player_index);

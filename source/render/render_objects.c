@@ -566,20 +566,46 @@ static real object_get_level_of_detail_pixels(
     if(native_original && !TEST_FLAG(native_object->object.flags,_object_movie_star_bit)) {
         if(native_object->object.type==_object_type_garbage) return -1.f;
         if(!cinematic_in_progress()) {
+            if(native_object->object.type==_object_type_light_fixture && pixels<88.f) return -1.f;
             if((native_object->object.type==_object_type_weapon || native_object->object.type==_object_type_equipment) &&
-               native_object->object.parent_object_index==NONE && pixels<44.f) return -1.f;
+               native_object->object.parent_object_index==NONE && pixels<72.f) return -1.f;
             if(native_object->object.type==_object_type_weapon &&
-               native_object->object.parent_object_index!=NONE && pixels<40.f) return -1.f;
+               native_object->object.parent_object_index!=NONE && pixels<68.f) return -1.f;
             if(native_object->object.type==_object_type_biped &&
-               TEST_FLAG(native_object->object.damage_flags,_object_dead_bit) && pixels<72.f) return -1.f;
+               TEST_FLAG(native_object->object.damage_flags,_object_dead_bit) && pixels<108.f) return -1.f;
+            if(native_object->object.type==_object_type_biped &&
+               !TEST_FLAG(native_object->object.damage_flags,_object_dead_bit) &&
+               native_object->object.parent_object_index==NONE && pixels<16.f) return -1.f;
             if(native_object->object.type==_object_type_scenery &&
                native_object->object.first_child_object_index==NONE && native_object->object.first_widget_index==NONE) {
                 int non_solid=object_definition_get(native_object->definition_index)->object.collision_model.index==NONE;
                 if(non_solid) {
                     unsigned int hash=(unsigned int)object_index*2654435761u;
-                    float cutoff=188.f+(float)(hash>>30)*12.f;
+                    float cutoff=240.f+(float)(hash>>30)*12.f;
                     if(pixels<cutoff) return -1.f;
-                } else if(pixels<48.f) {
+                } else if(pixels<(radius<4.5f ? 78.f : 58.f)) {
+                    return -1.f;
+                }
+            }
+        } else {
+            if(native_object->object.type==_object_type_light_fixture && pixels<88.f) return -1.f;
+            if((native_object->object.type==_object_type_weapon || native_object->object.type==_object_type_equipment) &&
+               native_object->object.parent_object_index==NONE && pixels<72.f) return -1.f;
+            if(native_object->object.type==_object_type_weapon &&
+               native_object->object.parent_object_index!=NONE && pixels<52.f) return -1.f;
+            if(native_object->object.type==_object_type_biped &&
+               TEST_FLAG(native_object->object.damage_flags,_object_dead_bit) && pixels<108.f) return -1.f;
+            if(native_object->object.type==_object_type_biped &&
+               !TEST_FLAG(native_object->object.damage_flags,_object_dead_bit) &&
+               native_object->object.parent_object_index==NONE && pixels<20.f) return -1.f;
+            if(native_object->object.type==_object_type_scenery &&
+               native_object->object.first_child_object_index==NONE && native_object->object.first_widget_index==NONE) {
+                int non_solid=object_definition_get(native_object->definition_index)->object.collision_model.index==NONE;
+                if(non_solid) {
+                    unsigned int hash=(unsigned int)object_index*2654435761u;
+                    float cutoff=240.f+(float)(hash>>30)*12.f;
+                    if(pixels<cutoff) return -1.f;
+                } else if(pixels<(radius<4.5f ? 78.f : 58.f)) {
                     return -1.f;
                 }
             }
@@ -805,7 +831,7 @@ static void render_object_list(
 			{
 #ifdef HALO_N3DS
 				extern int n3ds_input_platform_original_model(void);
-				if (!n3ds_input_platform_original_model() || object_get_level_of_detail_pixels(object_index) >= 96.f)
+				if (!n3ds_input_platform_original_model() || object_get_level_of_detail_pixels(object_index) >= 128.f)
 #endif
 				{
 					struct render_animation animation;

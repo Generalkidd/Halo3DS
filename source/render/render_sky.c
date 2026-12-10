@@ -117,17 +117,21 @@ void render_sky(
 		if (render.visible_sky_model)
 		{
 #ifdef HALO_N3DS
+			extern unsigned int n3ds_engine_cache_generation(void);
 			boolean og_original = n3ds_input_platform_original_model() != 0;
 			static real_matrix4x3 og_sky_nodes[MAXIMUM_NODES_PER_ANIMATION];
 			static long og_sky_model = NONE;
 			static short og_sky_node_count = 0;
 			static long og_sky_frame = -100;
+			static unsigned int og_sky_gen = 0;
+			unsigned int og_cur_gen = og_original ? n3ds_engine_cache_generation() : 0;
 			boolean og_use_cached = FALSE;
 #endif
 			sky = scenario_get_sky(render.visible_sky_index);
 			model = model_definition_get(sky->model.index);
 #ifdef HALO_N3DS
 			if (og_original &&
+				og_sky_gen == og_cur_gen &&
 				og_sky_model == sky->model.index &&
 				og_sky_node_count == model->nodes.count &&
 				model->nodes.count <= MAXIMUM_NODES_PER_ANIMATION &&
@@ -191,6 +195,7 @@ void render_sky(
 					og_sky_model = sky->model.index;
 					og_sky_node_count = (short)model->nodes.count;
 					og_sky_frame = render.frame_index;
+					og_sky_gen = og_cur_gen;
 				}
 			}
 #endif

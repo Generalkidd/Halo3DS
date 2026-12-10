@@ -34,6 +34,7 @@ void n3ds_meter_model_draw(const struct shader *shader,short permutation,
     assert(!(g->flags&8) && !(p->geometry_flags&(1<<4)));
     for(int i=0;i<5;++i) if(g->source[i]>=1 && g->source[i]<=4 && p->animation.values)
         values[i]=PIN(p->animation.values[g->source[i]-1],0.f,1.f);
+    {extern int n3ds_input_platform_original_model(void);if(n3ds_input_platform_original_model())for(int i=0;i<5;++i)values[i]=floorf(values[i]*24.f+.5f)*(1.f/24.f);}
     for(int c=0;c<3;++c) {
         constants[0][c]=g->minimum.n[c];constants[1][c]=g->maximum.n[c];
         constants[2][c]=g->flash.n[c]*values[1];constants[3][c]=g->background.n[c];constants[4][c]=g->tint.n[c];

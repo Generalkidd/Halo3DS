@@ -1,4 +1,5 @@
 #define HALO_N3DS_INLINE_DATUM 1
+/* New3DS integration additions by Kevin Boggs. */
 /*
 UNITS.C
 
@@ -5637,6 +5638,53 @@ boolean unit_update(
 		CHARACTER_STAGE(5);
 		unit_verify_vectors(unit_index, "unit-update-prevectors");
 
+#ifdef HALO_N3DS
+		extern int n3ds_input_platform_original_model(void);
+		extern int n3ds_wireless_active(void);
+		extern int n3ds_network_coop_active(void);
+		extern boolean cinematic_in_progress(void);
+		extern boolean n3ds_bots_is_bot_player(long);
+		boolean og_can_fast_aim = FALSE;
+		boolean og_non_vis_aim = FALSE;
+		real og_aim_d2 = 0.f;
+		unsigned long og_aim_phase = (unsigned long)(game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index));
+		if (n3ds_input_platform_original_model() &&
+			!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) &&
+			game_connection() == _game_connection_local &&
+			!n3ds_wireless_active() && !n3ds_network_coop_active() &&
+			(unit->unit.player_index == NONE || n3ds_bots_is_bot_player(unit->unit.player_index)))
+		{
+			boolean og_acin = cinematic_in_progress();
+			if (!og_acin ||
+				(!TEST_FLAG(unit->object.flags, _object_movie_star_bit) &&
+				 unit->object.parent_object_index == NONE))
+			{
+				short og_cl = unit->object.location.cluster_index;
+				og_non_vis_aim = (render.rendered_cluster_count > 0 &&
+					og_cl >= 0 && og_cl < MAXIMUM_CLUSTERS_PER_STRUCTURE &&
+					!TEST_FLAG(render.visible_cluster_flags[og_cl >> 5], og_cl & 31));
+				if (og_acin)
+				{
+					og_aim_d2 = distance_squared3d(&render.camera.position, &unit->object.position);
+					og_can_fast_aim = (og_aim_d2 > 12.f * 12.f);
+				}
+				else
+				{
+					og_can_fast_aim = TRUE;
+					long og_p0 = local_player_get_player_index(0);
+					if (og_p0 != NONE)
+					{
+						long og_u0 = player_get(og_p0)->unit_index;
+						if (og_u0 != NONE)
+						{
+							og_aim_d2 = distance_squared3d(&object_get(og_u0)->object.position, &unit->object.position);
+						}
+					}
+				}
+			}
+		}
+#endif
+
 		if (unit->unit.aiming_speed==_unit_aiming_speed_casual)
 		{
 			aim_scale = unit_definition->unit.casual_aiming_modifier;
@@ -5646,59 +5694,85 @@ boolean unit_update(
 			aim_scale = 1.f;
 		}
 
-		aiming_velocity_limit = aim_scale*unit_definition->unit.aiming_velocity_maximum/TICKS_PER_SECOND;
-		aiming_angular_acceleration_limit = aim_scale*unit_definition->unit.aiming_acceleration_maximum/(TICKS_PER_SECOND*TICKS_PER_SECOND);
-		last_aiming_vector = unit->unit.aiming_vector;
-
-		if (aiming_velocity_limit==0.f && aiming_angular_acceleration_limit==0.f)
+#ifdef HALO_N3DS
+		if (og_can_fast_aim &&
+			(((og_non_vis_aim || og_aim_d2 > 10.f * 10.f) && (og_aim_phase & 3u) != 0) ||
+			 (og_aim_d2 > 4.5f * 4.5f && (og_aim_phase & 1u) != 0) ||
+			 (dot_product3d(&unit->unit.aiming_vector, &unit->unit.desired_aiming_vector) > 0.9998f &&
+			  magnitude_squared3d(&unit->unit.aiming_velocity) < 1e-6f)))
 		{
-			match_assert_valid_real_normal3d("c:\\halo\\SOURCE\\units\\units.c", 993, &unit->unit.desired_aiming_vector);
-			
-			unit->unit.aiming_vector = unit->unit.desired_aiming_vector;
-			unit_clip_to_aiming_bounds(unit_index, &unit->unit.aiming_vector, TRUE);
-			unit->unit.aiming_velocity = *global_zero_vector3d;
-			unit_verify_vectors(unit_index, "unit-update-aim-set");
-		}
-		else if (unit->unit.animation.aiming_with_euler_screen)
-		{
-			real_matrix4x3 object_matrix;
-
-			object_matrix.scale = 1.f;
-			object_get_orientation(unit_index, &object_matrix.forward, &object_matrix.up);
-			cross_product3d(&object_matrix.up, &object_matrix.forward, &object_matrix.left);
-			object_matrix.position = *global_origin3d;
-
-			unit_euler_aiming_update(
-				&object_matrix,
-				&unit->unit.aiming_vector,
-				&unit->unit.desired_aiming_vector,
-				&unit->unit.aiming_velocity,
-				&unit->unit.animation.aiming_screen_bounds,
-				aiming_velocity_limit,
-				aiming_angular_acceleration_limit);
-
-			unit_verify_vectors(unit_index, "unit-update-aim-euler");
+			unit->unit.aiming_change = 0;
 		}
 		else
+#endif
 		{
-			angular_accelerate_to_position(
-				&unit->unit.aiming_vector,
-				&unit->unit.desired_aiming_vector,
-				&unit->unit.aiming_velocity,
-				aiming_velocity_limit,
-				aiming_angular_acceleration_limit);
-			unit_verify_vectors(unit_index, "unit-update-aim-3d");
-		}
+			aiming_velocity_limit = aim_scale*unit_definition->unit.aiming_velocity_maximum/TICKS_PER_SECOND;
+			aiming_angular_acceleration_limit = aim_scale*unit_definition->unit.aiming_acceleration_maximum/(TICKS_PER_SECOND*TICKS_PER_SECOND);
+			last_aiming_vector = unit->unit.aiming_vector;
 
-		{
-			real angle = angle_between_vectors3d(&unit->unit.aiming_vector, &last_aiming_vector);
-			real change = angle / (unit_definition->unit.aiming_velocity_maximum/TICKS_PER_SECOND);
+			if (aiming_velocity_limit==0.f && aiming_angular_acceleration_limit==0.f)
+			{
+				match_assert_valid_real_normal3d("c:\\halo\\SOURCE\\units\\units.c", 993, &unit->unit.desired_aiming_vector);
 				
-			unit->unit.aiming_change = (byte)(PIN(change, 0.f, 1.f) * 255.f);
+				unit->unit.aiming_vector = unit->unit.desired_aiming_vector;
+				unit_clip_to_aiming_bounds(unit_index, &unit->unit.aiming_vector, TRUE);
+				unit->unit.aiming_velocity = *global_zero_vector3d;
+				unit_verify_vectors(unit_index, "unit-update-aim-set");
+			}
+			else if (unit->unit.animation.aiming_with_euler_screen)
+			{
+				real_matrix4x3 object_matrix;
+
+				object_matrix.scale = 1.f;
+				object_get_orientation(unit_index, &object_matrix.forward, &object_matrix.up);
+				cross_product3d(&object_matrix.up, &object_matrix.forward, &object_matrix.left);
+				object_matrix.position = *global_origin3d;
+
+				unit_euler_aiming_update(
+					&object_matrix,
+					&unit->unit.aiming_vector,
+					&unit->unit.desired_aiming_vector,
+					&unit->unit.aiming_velocity,
+					&unit->unit.animation.aiming_screen_bounds,
+					aiming_velocity_limit,
+					aiming_angular_acceleration_limit);
+
+				unit_verify_vectors(unit_index, "unit-update-aim-euler");
+			}
+			else
+			{
+				angular_accelerate_to_position(
+					&unit->unit.aiming_vector,
+					&unit->unit.desired_aiming_vector,
+					&unit->unit.aiming_velocity,
+					aiming_velocity_limit,
+					aiming_angular_acceleration_limit);
+				unit_verify_vectors(unit_index, "unit-update-aim-3d");
+			}
+
+			{
+				real angle = angle_between_vectors3d(&unit->unit.aiming_vector, &last_aiming_vector);
+				real change = angle / (unit_definition->unit.aiming_velocity_maximum/TICKS_PER_SECOND);
+					
+				unit->unit.aiming_change = (byte)(PIN(change, 0.f, 1.f) * 255.f);
+			}
 		}
 
 		match_assert_valid_real_normal3d("c:\\halo\\SOURCE\\units\\units.c", 1032, &unit->unit.aiming_vector);
 
+#ifdef HALO_N3DS
+		if (og_can_fast_aim && (og_non_vis_aim || og_aim_d2 > 4.5f * 4.5f))
+		{
+			unit->unit.looking_vector = unit->unit.aiming_vector;
+			unit->unit.looking_velocity = *global_zero_vector3d;
+		}
+		else if (og_can_fast_aim &&
+			dot_product3d(&unit->unit.looking_vector, &unit->unit.desired_looking_vector) > 0.9998f &&
+			magnitude_squared3d(&unit->unit.looking_velocity) < 1e-6f)
+		{
+		}
+		else
+#endif
 		{
 			real looking_velocity_limit = (aim_scale*unit_definition->unit.looking_velocity_maximum)/((real)TICKS_PER_SECOND);
 			real looking_angular_acceleration_limit = (aim_scale*unit_definition->unit.looking_acceleration_maximum)/900.f;
@@ -5926,6 +6000,34 @@ boolean unit_update(
 	unit_cause_continuous_melee_damage(unit_index);
 	unit_dialogue_update(unit_index);
 
+#ifdef HALO_N3DS
+	{
+		extern int n3ds_input_platform_original_model(void);
+		extern int n3ds_wireless_active(void);
+		extern int n3ds_network_coop_active(void);
+		extern boolean n3ds_bots_is_bot_player(long);
+		boolean og_is_offline_bot = n3ds_input_platform_original_model() &&
+			game_connection() == _game_connection_local &&
+			!n3ds_wireless_active() && !n3ds_network_coop_active() &&
+			unit->unit.player_index != NONE &&
+			n3ds_bots_is_bot_player(unit->unit.player_index);
+		if (used_time || (unit->unit.player_index != NONE && !og_is_offline_bot))
+		{
+			unit_refresh_illumination(unit_index);
+			if (debug_unit_illumination && unit->unit.player_index != NONE)
+			{
+				long current_time = game_time_get();
+				static long last_time = NONE;
+				if (current_time >= last_time + TICKS_PER_SECOND)
+				{
+					error(_error_silent, "player illumination: self %.2f ambient %.2f",
+						unit->unit.self_illumination, unit->unit.ambient_illumination);
+					last_time = current_time;
+				}
+			}
+		}
+	}
+#else
 	if (used_time || unit->unit.player_index!=NONE)
 	{
 		unit_refresh_illumination(unit_index);
@@ -5949,6 +6051,7 @@ boolean unit_update(
 			}
 		}
 	}
+#endif
 
 	if (unit->unit.flaming_death_delay>0)
 	{

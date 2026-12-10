@@ -228,7 +228,7 @@ static struct native_model_material model_material(const struct native_model_def
         result.detail_function=s->detail_function;result.detail_mask=s->detail_mask;result.detail_after=!!(s->flags&1);
     }
     extern int n3ds_input_platform_original_model(void);
-    int skip_multi=n3ds_input_platform_original_model() && !first_person_active && result.tint==0xffffffff;
+    int skip_multi=n3ds_input_platform_original_model() && result.tint==0xffffffff && result.emission==0xff000000;
     if(!skip_multi && (result.emission!=0xff000000 || result.tint!=0xffffffff || result.reflection || (result.detail && result.detail_mask)))
         result.multipurpose=n3ds_engine_bitmap_resource(s->multipurpose_map.index,permutation);
     if(result.detail && result.detail_mask && !result.multipurpose) result.detail=NULL;
@@ -290,6 +290,57 @@ void _rasterizer_models_end(void)
     scenery_batch_flush();scenery_batch_allowed=0;
     n3ds_gpu_model_batch_end();models_active=0;model_scope_depth=0;
 }
+static int og_first_person_scope_depth;
+static int og_first_person_scope_opened;
+static int og_no_queue_batch_depth;
+static int og_no_queue_batch_opened;
+
+/* Kevin Boggs: n3ds_model_first_person_scope_begin */
+void n3ds_model_first_person_scope_begin(void)
+{
+    extern int n3ds_input_platform_original_model(void);
+    if(!n3ds_input_platform_original_model()) return;
+    ++og_first_person_scope_depth;
+}
+
+/* Kevin Boggs: n3ds_model_first_person_scope_end */
+void n3ds_model_first_person_scope_end(void)
+{
+    extern int n3ds_input_platform_original_model(void);
+    if(!n3ds_input_platform_original_model()) return;
+    if(og_first_person_scope_depth>0) --og_first_person_scope_depth;
+    if(og_first_person_scope_depth==0 && og_first_person_scope_opened) {
+        og_first_person_scope_opened=0;
+        n3ds_gpu_first_person_end();
+    }
+}
+
+/* Kevin Boggs: n3ds_model_transparent_batch_begin */
+void n3ds_model_transparent_batch_begin(void)
+{
+    extern int n3ds_input_platform_original_model(void);
+    if(!n3ds_input_platform_original_model()) return;
+    ++og_no_queue_batch_depth;
+}
+
+/* Kevin Boggs: n3ds_model_transparent_batch_active */
+int n3ds_model_transparent_batch_active(void)
+{
+    return og_no_queue_batch_opened!=0;
+}
+
+/* Kevin Boggs: n3ds_model_transparent_batch_end */
+void n3ds_model_transparent_batch_end(void)
+{
+    extern int n3ds_input_platform_original_model(void);
+    if(!n3ds_input_platform_original_model()) return;
+    if(og_no_queue_batch_depth>0) --og_no_queue_batch_depth;
+    if(og_no_queue_batch_depth==0 && og_no_queue_batch_opened) {
+        og_no_queue_batch_opened=0;
+        rasterizer_transparent_geometry_groups_end();
+    }
+}
+
 void _rasterizer_model_begin(const struct rasterizer_model_begin_parameters *input, boolean preserve_z)
 {
     assert(models_active && !model_active && input);
@@ -307,7 +358,14 @@ void _rasterizer_model_begin(const struct rasterizer_model_begin_parameters *inp
     parameters=*input;model_view=model_view_capture();model_lighting_prepare();
     first_person_active=(input->geometry_flags&(1u<<7)) && !preserve_z;
     if(first_person_active) {
-        assert(n3ds_gpu_first_person_begin(rasterizer_globals.first_person_weapon_near_clip_distance,rasterizer_globals.first_person_weapon_far_clip_distance));
+        if(og_first_person_scope_depth>0) {
+            if(!og_first_person_scope_opened) {
+                assert(n3ds_gpu_first_person_begin(rasterizer_globals.first_person_weapon_near_clip_distance,rasterizer_globals.first_person_weapon_far_clip_distance));
+                og_first_person_scope_opened=1;
+            }
+        } else {
+            assert(n3ds_gpu_first_person_begin(rasterizer_globals.first_person_weapon_near_clip_distance,rasterizer_globals.first_person_weapon_far_clip_distance));
+        }
         static int reported;
         if(!reported) {n3ds_log("NATIVE FIRST PERSON: original weapon clip planes; stencil write/reject protects held weapon from world geometry");reported=1;}
     }
@@ -321,7 +379,7 @@ void _rasterizer_model_begin(const struct rasterizer_model_begin_parameters *inp
 }
 void _rasterizer_model_end(void) {
     assert(models_active && model_active);
-    if(first_person_active) n3ds_gpu_first_person_end();
+    if(first_person_active && !(og_first_person_scope_depth>0 && og_first_person_scope_opened)) n3ds_gpu_first_person_end();
     first_person_active=0;model_active=0;
 }
 
@@ -366,14 +424,14 @@ static struct decoded_stream {
     struct model_vertex_uncompressed *vertices;
     struct native_render_vertex *local;
     struct native_render_vertex *uploaded;
-    unsigned long long uploaded_frame,revision;
+    unsigned long long uploaded_frame,revision,last_frame;
     int rigid_node;
     unsigned int gpu_nodes;
     int identity_palette;
     int split_eligible;
     unsigned int single_influence;
     byte palette[NATIVE_GPU_MODEL_BONES];
-    int immutable,format,owns_vertices;
+    int immutable,format,owns_vertices,pinned;
     unsigned int count,bytes;
     int valid;
     struct cached_pose poses[STREAM_POSES];
@@ -405,6 +463,22 @@ static void decode_stream_release(struct decoded_stream *s)
     for(unsigned int i=0;i<STREAM_POSES;++i) pose_release(s->poses+i);
     free(s->source);if(s->owns_vertices) free(s->vertices);
     free(s->local);decoded_bytes-=s->bytes;memset(s,0,sizeof(*s));
+}
+static struct decoded_stream *decode_stream_pick_lru(int empty_ok,struct decoded_stream *exclude)
+{
+    struct decoded_stream *best=NULL,*best_pinned=NULL;
+    for(unsigned int i=0;i<DECODE_STREAMS;++i) {
+        struct decoded_stream *c=decoded_streams+i;
+        if(c==exclude) continue;
+        if(!c->valid && !c->bytes) { if(empty_ok) return c; continue; }
+        if(!c->bytes && !empty_ok) continue;
+        if(c->pinned) {
+            if(!best_pinned || c->last_frame<best_pinned->last_frame) best_pinned=c;
+        } else {
+            if(!best || c->last_frame<best->last_frame) best=c;
+        }
+    }
+    return best ? best : best_pinned;
 }
 int n3ds_animation_map_owned(const void *p,unsigned int bytes)
 {const struct n3ds_cache_view *v=n3ds_engine_cache_view(0);return p && v && n3ds_cache_resolve(v,p,bytes)==p;}
@@ -469,7 +543,15 @@ static const struct model_vertex_uncompressed *classify_stream(struct decoded_st
             }
         }
     }
-    if(!gpu_valid) {s->gpu_nodes=0;s->split_eligible=bones_valid;}
+    extern int n3ds_input_platform_original_model(void);
+    if(!gpu_valid) {
+        s->gpu_nodes=0;s->split_eligible=bones_valid;
+        if(n3ds_input_platform_original_model() && s->local) {
+            unsigned int lb=count*sizeof(struct native_skin_vertex);
+            free(s->local);s->local=NULL;
+            if(s->bytes>=lb){s->bytes-=lb;decoded_bytes-=lb;}
+        }
+    }
     /* A stable identity palette lets neighboring parts share GPU bone rows.
      * High-index bones retain the compact palette (28-register budget). */
     if(gpu_valid && s->rigid_node<0 && s->gpu_nodes) {
@@ -494,9 +576,13 @@ static const struct model_vertex_uncompressed *classify_stream(struct decoded_st
 }
 static const struct model_vertex_uncompressed *decode_stream(const void *data,unsigned int count,int immutable)
 {
+    extern int n3ds_input_platform_original_model(void);
     if(!data || !count || count>65535) return NULL;
-    unsigned int bytes=count*(sizeof(struct model_vertex_compressed)+sizeof(struct model_vertex_uncompressed)+sizeof(struct native_skin_vertex));
-    if(bytes>DECODE_BYTES) return NULL;
+    int og_lean=n3ds_input_platform_original_model();
+    unsigned int decode_budget=og_lean?(1536u*1024u):(unsigned int)DECODE_BYTES;
+    int need_source=!(og_lean && immutable);
+    unsigned int bytes=count*((need_source?sizeof(struct model_vertex_compressed):0u)+sizeof(struct model_vertex_uncompressed)+sizeof(struct native_skin_vertex));
+    if(bytes>decode_budget) return NULL;
     unsigned int hint=stream_hint(data);
     struct decoded_stream *s=decoded_hints[hint];
     if(!s || s->address!=data || s->count!=count || s->format!=5) {
@@ -504,21 +590,62 @@ static const struct model_vertex_uncompressed *decode_stream(const void *data,un
         for(unsigned int i=0;i<DECODE_STREAMS;++i) if(decoded_streams[i].address==data && decoded_streams[i].count==count && decoded_streams[i].format==5) {s=decoded_streams+i;break;}
     }
     if(s) {decoded_hints[hint]=s;last_decoded=s;}
-    if(s && s->valid && (s->immutable || !memcmp(s->source,data,count*sizeof(*s->source)))) {s->immutable|=immutable;++decoded_hits;return s->vertices;}
+    if(s && s->valid && (s->immutable || (s->source && !memcmp(s->source,data,count*sizeof(*s->source))))) {
+        s->immutable|=immutable;
+        if(og_lean) {
+            s->last_frame=n3ds_gpu_model_frame_serial();
+            if(first_person_active) s->pinned=1;
+        }
+        if(og_lean && s->immutable && s->source) {
+            unsigned int sb=count*sizeof(*s->source);
+            free(s->source);s->source=NULL;
+            if(s->bytes>=sb){s->bytes-=sb;decoded_bytes-=sb;}
+        }
+        ++decoded_hits;return s->vertices;
+    }
     ++decoded_misses;
     if(!s) {
-        s=decoded_streams+(decoded_next++%DECODE_STREAMS);decode_stream_release(s);
-        while(decoded_bytes+bytes>DECODE_BYTES) decode_stream_release(decoded_streams+(decoded_next++%DECODE_STREAMS));
-        s->source=(malloc)(count*sizeof(*s->source));s->vertices=(malloc)(count*sizeof(*s->vertices));s->local=(malloc)(count*sizeof(struct native_skin_vertex));
-        if(!s->source || !s->vertices || !s->local) {s->owns_vertices=1;decode_stream_release(s);return NULL;}
+        if(og_lean) {
+            s=decode_stream_pick_lru(1,NULL);
+            if(!s) s=decoded_streams+(decoded_next++%DECODE_STREAMS);
+            decode_stream_release(s);
+            while(decoded_bytes+bytes>decode_budget) {
+                struct decoded_stream *v=decode_stream_pick_lru(0,s);
+                if(!v) break;
+                decode_stream_release(v);
+            }
+        } else {
+            s=decoded_streams+(decoded_next++%DECODE_STREAMS);decode_stream_release(s);
+            while(decoded_bytes+bytes>decode_budget) decode_stream_release(decoded_streams+(decoded_next++%DECODE_STREAMS));
+        }
+        for(int retry=0;retry<(og_lean?8:1);++retry) {
+            s->source=need_source?(malloc)(count*sizeof(*s->source)):NULL;
+            s->vertices=(malloc)(count*sizeof(*s->vertices));
+            s->local=(malloc)(count*sizeof(struct native_skin_vertex));
+            if((!need_source || s->source) && s->vertices && s->local) break;
+            s->owns_vertices=1;decode_stream_release(s);
+            if(!og_lean || !decoded_bytes) return NULL;
+            for(int ev=0;ev<4 && decoded_bytes>0;++ev) {
+                struct decoded_stream *v=decode_stream_pick_lru(0,s);
+                if(!v) break;
+                decode_stream_release(v);
+            }
+        }
+        if((need_source && !s->source) || !s->vertices || !s->local) {s->owns_vertices=1;decode_stream_release(s);return NULL;}
         s->bytes=bytes;decoded_bytes+=bytes;s->count=count;s->address=data;s->format=5;s->owns_vertices=1;
+    } else if(!s->local) {
+        unsigned int lb=count*sizeof(struct native_skin_vertex);
+        s->local=(malloc)(lb);
+        if(!s->local) {decode_stream_release(s);return NULL;}
+        s->bytes+=lb;decoded_bytes+=lb;
     }
     decoded_hints[hint]=s;last_decoded=s;
     s->valid=0;s->uploaded=NULL;s->immutable=immutable;
+    if(og_lean) { s->last_frame=n3ds_gpu_model_frame_serial(); if(first_person_active) s->pinned=1; }
     for(unsigned int i=0;i<STREAM_POSES;++i) s->poses[i].valid=0;
     struct model_decode_range decode={data,s->vertices};
     if(!n3ds_parallel_range(decode_vertex_range,&decode,count,256,1)) return NULL;
-    memcpy(s->source,data,count*sizeof(*s->source));
+    if(s->source) memcpy(s->source,data,count*sizeof(*s->source));
     return classify_stream(s,count);
 }
 /* PC retail model streams are already uncompressed. Their checked map-owned
@@ -526,9 +653,12 @@ static const struct model_vertex_uncompressed *decode_stream(const void *data,un
  * instead of re-skinning and re-uploading every vertex on every frame. */
 static const struct model_vertex_uncompressed *uncompressed_stream(const void *data,unsigned int count)
 {
+    extern int n3ds_input_platform_original_model(void);
     if(!data || !count || count>65535) return NULL;
+    int og_lean=n3ds_input_platform_original_model();
+    unsigned int decode_budget=og_lean?(640u*1024u):(unsigned int)DECODE_BYTES;
     unsigned int bytes=count*sizeof(struct native_skin_vertex);
-    if(bytes>DECODE_BYTES) return NULL;
+    if(bytes>decode_budget) return NULL;
     unsigned int hint=stream_hint(data);
     struct decoded_stream *s=decoded_hints[hint];
     if(!s || s->address!=data || s->count!=count || s->format!=4) {
@@ -536,11 +666,25 @@ static const struct model_vertex_uncompressed *uncompressed_stream(const void *d
         for(unsigned int i=0;i<DECODE_STREAMS;++i) if(decoded_streams[i].address==data && decoded_streams[i].count==count && decoded_streams[i].format==4) {s=decoded_streams+i;break;}
     }
     if(s) {decoded_hints[hint]=s;last_decoded=s;}
-    if(s && s->valid) {++decoded_hits;return s->vertices;}
+    if(s && s->valid) {
+        if(og_lean) { s->last_frame=n3ds_gpu_model_frame_serial(); if(first_person_active) s->pinned=1; }
+        ++decoded_hits;return s->vertices;
+    }
     ++decoded_misses;
     if(!s) {
-        s=decoded_streams+(decoded_next++%DECODE_STREAMS);decode_stream_release(s);
-        while(decoded_bytes+bytes>DECODE_BYTES) decode_stream_release(decoded_streams+(decoded_next++%DECODE_STREAMS));
+        if(og_lean) {
+            s=decode_stream_pick_lru(1,NULL);
+            if(!s) s=decoded_streams+(decoded_next++%DECODE_STREAMS);
+            decode_stream_release(s);
+            while(decoded_bytes+bytes>decode_budget) {
+                struct decoded_stream *v=decode_stream_pick_lru(0,s);
+                if(!v) break;
+                decode_stream_release(v);
+            }
+        } else {
+            s=decoded_streams+(decoded_next++%DECODE_STREAMS);decode_stream_release(s);
+            while(decoded_bytes+bytes>decode_budget) decode_stream_release(decoded_streams+(decoded_next++%DECODE_STREAMS));
+        }
         s->local=(malloc)(bytes);
         if(!s->local) {decode_stream_release(s);return NULL;}
         s->bytes=bytes;decoded_bytes+=bytes;s->count=count;s->address=data;
@@ -549,6 +693,7 @@ static const struct model_vertex_uncompressed *uncompressed_stream(const void *d
     }
     decoded_hints[hint]=s;last_decoded=s;
     s->valid=0;s->uploaded=NULL;
+    if(og_lean) { s->last_frame=n3ds_gpu_model_frame_serial(); if(first_person_active) s->pinned=1; }
     for(unsigned int i=0;i<STREAM_POSES;++i) s->poses[i].valid=0;
     return classify_stream(s,count);
 }
@@ -702,10 +847,12 @@ static const struct native_render_vertex *skin_stream(const struct model_vertex_
     }
     ++pose_misses;p->valid=0;
     if(!p->posed || p->bone_count!=nodes) {
+        extern int n3ds_input_platform_original_model(void);
+        unsigned int pose_budget=n3ds_input_platform_original_model()?(384u*1024u):(unsigned int)POSE_BYTES;
         pose_release(p);
         unsigned int bytes=count*sizeof(*p->posed)+matrices;
-        if(bytes>POSE_BYTES) return NULL;
-        while(bytes>POSE_BYTES-pose_bytes) {
+        if(bytes>pose_budget) return NULL;
+        while(bytes>pose_budget-pose_bytes) {
             struct cached_pose *oldest=NULL;
             for(unsigned int i=0;i<DECODE_STREAMS;++i) for(unsigned int j=0;j<STREAM_POSES;++j) {
                 struct cached_pose *candidate=decoded_streams[i].poses+j;
@@ -858,16 +1005,28 @@ static int depth_only;
 enum { INDEX_SLOTS=128, INDEX_CACHE_BYTES=512*1024 };
 static struct cached_indices {
     const void *source;unsigned short *list;unsigned int triangles,vertices,count;short type;
-    const unsigned short *uploaded;unsigned long long uploaded_frame;
+    const unsigned short *uploaded;unsigned long long uploaded_frame,last_frame;
 } index_cache[INDEX_SLOTS];
 static unsigned int index_cache_bytes,index_cache_next;
 static struct cached_indices *index_hints[512];
 static void index_release(struct cached_indices *p) {index_cache_bytes-=p->count*2;free(p->list);memset(p,0,sizeof(*p));}
+static struct cached_indices *index_pick_lru(int empty_ok,struct cached_indices *exclude)
+{
+    struct cached_indices *best=NULL;
+    for(unsigned int i=0;i<INDEX_SLOTS;++i) {
+        struct cached_indices *c=index_cache+i;
+        if(c==exclude) continue;
+        if(!c->list) { if(empty_ok) return c; continue; }
+        if(!best || c->last_frame<best->last_frame) best=c;
+    }
+    return best;
+}
 static void index_cache_flush(void) {for(unsigned int i=0;i<INDEX_SLOTS;++i) index_release(index_cache+i);index_cache_next=0;memset(index_hints,0,sizeof(index_hints));}
 static const unsigned short *index_upload(struct cached_indices *p)
 {
-    if(!n3ds_gpu_frame_active()) return p->list;
     unsigned long long frame=n3ds_gpu_model_frame_serial();
+    p->last_frame=frame;
+    if(!n3ds_gpu_frame_active()) return p->list;
     if(!p->uploaded || p->uploaded_frame!=frame) {
         p->uploaded=n3ds_gpu_indices_upload(p->list,p->count);p->uploaded_frame=frame;
     }
@@ -884,9 +1043,24 @@ static const unsigned short *static_indices(short type,const unsigned short *sou
     }
     *count=n3ds_model_triangle_list(type,source,triangles,vertices,index_scratch,65535*3);
     if(*count<=0) return index_scratch;
-    unsigned int bytes=*count*2;if(bytes>INDEX_CACHE_BYTES) return index_scratch;
-    struct cached_indices *p=index_cache+(index_cache_next++%INDEX_SLOTS);index_release(p);
-    while(index_cache_bytes+bytes>INDEX_CACHE_BYTES) index_release(index_cache+(index_cache_next++%INDEX_SLOTS));
+    extern int n3ds_input_platform_original_model(void);
+    int og_lean=n3ds_input_platform_original_model();
+    unsigned int idx_budget=og_lean?(192u*1024u):(unsigned int)INDEX_CACHE_BYTES;
+    unsigned int bytes=*count*2;if(bytes>idx_budget) return index_scratch;
+    struct cached_indices *p;
+    if(og_lean) {
+        p=index_pick_lru(1,NULL);
+        if(!p) p=index_cache+(index_cache_next++%INDEX_SLOTS);
+        index_release(p);
+        while(index_cache_bytes+bytes>idx_budget) {
+            struct cached_indices *v=index_pick_lru(0,p);
+            if(!v) break;
+            index_release(v);
+        }
+    } else {
+        p=index_cache+(index_cache_next++%INDEX_SLOTS);index_release(p);
+        while(index_cache_bytes+bytes>idx_budget) index_release(index_cache+(index_cache_next++%INDEX_SLOTS));
+    }
     unsigned short *list=(malloc)(bytes);if(!list) return index_scratch;
     memcpy(list,index_scratch,bytes);*p=(struct cached_indices){source,list,triangles,vertices,*count,type};index_cache_bytes+=bytes;index_hints[hint]=p;return index_upload(p);
 }
@@ -1277,8 +1451,9 @@ static void model_draw_immediate(struct shader *shader, short permutation,
 #endif
     /* Foliage and background models keep their base texture, cutout, tint and
      * map lighting. Close characters retain their detail and reflection maps. */
+    extern int n3ds_input_platform_original_model(void);
     int vertex_diffuse = !!(parameters.geometry_flags & N3DS_GEOMETRY_VERTEX_DIFFUSE) &&
-        !parameters.effect.type && !first_person_active;
+        !parameters.effect.type && (!first_person_active || n3ds_input_platform_original_model());
     if(model_definition) native_material=model_material(model_definition,permutation,
         gpu_ready && !(parameters.geometry_flags&(1u<<4)) && !vertex_diffuse);
     if(gpu_ready && !(parameters.geometry_flags&(1u<<4))) {
@@ -1552,9 +1727,17 @@ struct transparent_geometry_group *_rasterizer_model_transparent_geometry_submit
         rasterizer_frame_statistics.transparent_model_vertex_count+=rasterizer_frame_statistics_count_static_vertices(triangles,vertices);
     }
     if(no_queue) {
-        rasterizer_transparent_geometry_groups_begin();
-        rasterizer_transparent_geometry_group_draw(group,FALSE);
-        rasterizer_transparent_geometry_groups_end();
+        if(og_no_queue_batch_depth>0) {
+            if(!og_no_queue_batch_opened) {
+                rasterizer_transparent_geometry_groups_begin();
+                og_no_queue_batch_opened=1;
+            }
+            rasterizer_transparent_geometry_group_draw(group,FALSE);
+        } else {
+            rasterizer_transparent_geometry_groups_begin();
+            rasterizer_transparent_geometry_group_draw(group,FALSE);
+            rasterizer_transparent_geometry_groups_end();
+        }
         return NULL;
     }
     return group;

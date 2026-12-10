@@ -695,6 +695,50 @@ void physics_compute_new(
 	set_real_vector3d(total_torque, 0.0f, 0.0f, 0.0f);
 
 	memset(mass_points, 0, sizeof(struct mass_point_datum)*physics->mass_points.count);
+#ifdef HALO_N3DS
+	boolean og_air_clear = FALSE;
+	{
+		extern int n3ds_input_platform_original_model(void);
+		extern int n3ds_wireless_active(void);
+		extern int n3ds_network_coop_active(void);
+		extern boolean cinematic_in_progress(void);
+		if (n3ds_input_platform_original_model() &&
+			game_connection() == _game_connection_local &&
+			!n3ds_wireless_active() && !n3ds_network_coop_active() &&
+			!TEST_FLAG(object->object.flags, _object_on_ground_bit) &&
+			!TEST_FLAG(object->object.flags, _object_on_media_bit))
+		{
+			(void)cinematic_in_progress;
+			real_vector3d down_probe;
+			struct collision_result probe_hit;
+			real min_z = object->object.bounding_sphere_center.z;
+			for (short og_mi = 0; og_mi < physics->mass_points.count; og_mi++)
+			{
+				struct mass_point_definition const *mpd = TAG_BLOCK_GET_ELEMENT(
+					&physics->mass_points, og_mi, struct mass_point_definition);
+				real wz = instance->world_matrix.position.z +
+					instance->world_matrix.scale * (
+						instance->world_matrix.forward.k * mpd->position.x +
+						instance->world_matrix.left.k * mpd->position.y +
+						instance->world_matrix.up.k * mpd->position.z) - mpd->radius;
+				if (wz < min_z) min_z = wz;
+			}
+			real probe_len = (object->object.bounding_sphere_center.z - min_z) +
+				physics->ground_depth + 1.0f + fabs(object->object.translational_velocity.k) * 2.0f;
+			if (probe_len < 0.75f) probe_len = 0.75f;
+			set_real_vector3d(&down_probe, 0.0f, 0.0f, -probe_len);
+			if (!collision_test_vector(
+					_collision_test_for_bipeds_dead_flags,
+					&object->object.bounding_sphere_center,
+					&down_probe,
+					instance->object_index,
+					&probe_hit))
+			{
+				og_air_clear = TRUE;
+			}
+		}
+	}
+#endif
 
 	for (mass_point_index = 0;
 		mass_point_index < physics->mass_points.count;
@@ -742,8 +786,23 @@ void physics_compute_new(
 		cross_product3d(&object->object.angular_velocity, &mass_point->radius, &mass_point->velocity);
 		add_vectors3d(&object->object.translational_velocity, &mass_point->velocity, &mass_point->velocity);
 
+#ifdef HALO_N3DS
+		if (og_air_clear)
+		{
+			mass_point->ground_plane = depths_of_hell;
+			mass_point->ground_material_type = NONE;
+			mass_point->ground_depth = -1000.0f;
+			mass_point->water_depth = 0.0f;
+		}
+		else
+		{
+			compute_ground_plane(instance->object_index, mass_point, mass_point_definition);
+			mass_point->water_depth = scenario_location_water_depth(&mass_point->location, &mass_point->position);
+		}
+#else
 		compute_ground_plane(instance->object_index, mass_point, mass_point_definition);
 		mass_point->water_depth = scenario_location_water_depth(&mass_point->location, &mass_point->position);
+#endif
 
 		if (mass_point->ground_depth > 0.0f)
 		{
@@ -1648,6 +1707,53 @@ static void physics_update_old(
 			magic_torque);
 		total_torque = *magic_torque;
 	}
+#ifdef HALO_N3DS
+	boolean og_air_clear = FALSE;
+	{
+		extern int n3ds_input_platform_original_model(void);
+		extern int n3ds_wireless_active(void);
+		extern int n3ds_network_coop_active(void);
+		extern boolean cinematic_in_progress(void);
+		if (n3ds_input_platform_original_model() &&
+			game_connection() == _game_connection_local &&
+			!n3ds_wireless_active() && !n3ds_network_coop_active() &&
+			!TEST_FLAG(object->object.flags, _object_on_ground_bit) &&
+			!TEST_FLAG(object->object.flags, _object_on_media_bit))
+		{
+			(void)cinematic_in_progress;
+			real_vector3d down_probe;
+			struct collision_result probe_hit;
+			real min_z = object->object.bounding_sphere_center.z;
+			for (short og_mi = 0; og_mi < physics->mass_points.count; og_mi++)
+			{
+				struct mass_point_definition const *mpd = TAG_BLOCK_GET_ELEMENT(
+					&physics->mass_points, og_mi, struct mass_point_definition);
+				real lx = mpd->position.x - physics->center_of_mass.x;
+				real ly = mpd->position.y - physics->center_of_mass.y;
+				real lz = mpd->position.z - physics->center_of_mass.z;
+				real wz = world_matrix.position.z +
+					world_matrix.scale * (
+						world_matrix.forward.k * lx +
+						world_matrix.left.k * ly +
+						world_matrix.up.k * lz) - mpd->radius;
+				if (wz < min_z) min_z = wz;
+			}
+			real probe_len = (object->object.bounding_sphere_center.z - min_z) +
+				physics->ground_depth + 1.0f + fabs(object->object.translational_velocity.k) * 2.0f;
+			if (probe_len < 0.75f) probe_len = 0.75f;
+			set_real_vector3d(&down_probe, 0.0f, 0.0f, -probe_len);
+			if (!collision_test_vector(
+					_collision_test_for_bipeds_dead_flags,
+					&object->object.bounding_sphere_center,
+					&down_probe,
+					object_index,
+					&probe_hit))
+			{
+				og_air_clear = TRUE;
+			}
+		}
+	}
+#endif
 
 	for (mass_point_index = 0;
 		mass_point_index < physics->mass_points.count;
@@ -1710,6 +1816,37 @@ static void physics_update_old(
 				&mass_point->up);
 		}
 
+#ifdef HALO_N3DS
+		if (og_air_clear)
+		{
+			mass_point->location = object->object.location;
+			vector_from_points3d(&object->object.position, &mass_point->position, &mass_point->radius);
+			cross_product3d(&object->object.angular_velocity, &mass_point->radius, &mass_point->velocity);
+			add_vectors3d(
+				&object->object.translational_velocity,
+				&mass_point->velocity,
+				&mass_point->velocity);
+			mass_point->ground_plane = depths_of_hell;
+			mass_point->ground_material_type = NONE;
+			mass_point->ground_depth = -1000.0f;
+			mass_point->water_depth = 0.0f;
+		}
+		else
+		{
+			scenario_location_from_point(&mass_point->location, &mass_point->position);
+			vector_from_points3d(&object->object.position, &mass_point->position, &mass_point->radius);
+			cross_product3d(&object->object.angular_velocity, &mass_point->radius, &mass_point->velocity);
+			add_vectors3d(
+				&object->object.translational_velocity,
+				&mass_point->velocity,
+				&mass_point->velocity);
+
+			compute_ground_plane(object_index, mass_point, mass_point_definition);
+			mass_point->water_depth = scenario_location_water_depth(
+				&mass_point->location,
+				&mass_point->position);
+		}
+#else
 		scenario_location_from_point(&mass_point->location, &mass_point->position);
 		vector_from_points3d(&object->object.position, &mass_point->position, &mass_point->radius);
 		cross_product3d(&object->object.angular_velocity, &mass_point->radius, &mass_point->velocity);
@@ -1722,6 +1859,7 @@ static void physics_update_old(
 		mass_point->water_depth = scenario_location_water_depth(
 			&mass_point->location,
 			&mass_point->position);
+#endif
 
 		if (mass_point->ground_depth > 0.0f && physics->ground_depth > 0.0f)
 		{

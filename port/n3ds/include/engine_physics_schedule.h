@@ -18,13 +18,19 @@ static int n3ds_physics_schedule_step(struct n3ds_physics_schedule *state,
                       now > state->time && (unsigned long)now - (unsigned long)state->time == 1u;
     int step = 1;
     if(reduced && consecutive) {
-        if(state->skipped) step = 2;
-        else if(((unsigned long)now + (unsigned long)object_index) & 1u) step = 0;
+        unsigned int max_skip = (reduced >= 2) ? 3u : 1u;
+        if(state->skipped >= max_skip) {
+            step = 1 + (int)state->skipped;
+        } else if((((unsigned long)now + (unsigned long)object_index) & max_skip) != 0) {
+            step = 0;
+        } else {
+            step = 1 + (int)state->skipped;
+        }
     }
     state->object_index = object_index;
     state->time = now;
     state->valid = 1;
-    state->skipped = step == 0;
+    state->skipped = (step == 0) ? (unsigned char)(state->skipped + 1u) : 0u;
     return step;
 }
 

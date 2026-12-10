@@ -945,7 +945,7 @@ int halo_engine_boot(void)
     int original_model=n3ds_input_platform_original_model();
     CHECK(n3ds_engine_texture_apply_saved_profile());
     n3ds_log(original_model?
-        "PERFORMANCE PROFILE: original; world 256x152 baseline/200x120 adaptive RGB565, textures32, LOD0, vertex-diffuse/reduced models, single-pass BSP/water, no shadows/decals/flares, 12 DSP voices, 15Hz offline AI/unoccupied ground vehicles, particles12/draw20; full-rate controls/HUD":
+        "PERFORMANCE PROFILE: original; world 256x152 baseline/200x120 adaptive RGB565, textures32, LOD0, vertex-diffuse/reduced models, single-pass BSP/water, no shadows/decals/flares, 8 DSP voices, 15Hz offline AI/unoccupied vehicles, particles12/draw20; full-rate controls/HUD":
         "PERFORMANCE PROFILE: New; PC world textures64 standard/128+mip high, LOD gameplay3/closeup cinematics/distant1-2, cosmetic particles144/draw192, dense emitter cap32, large sprite layers8, radar32; full-rate controls/HUD");
     if(HALO_N3DS_MISSION_TICKS) {
         CHECK(!n3ds_gpu_plasma_lut_tests());
@@ -1571,7 +1571,18 @@ int halo_engine_boot(void)
             n3ds_log("HIDDEN HUD AIM FIXTURE: campaign HUD restored");
         }
         #endif
-        sound_render();
+        {
+            static unsigned int og_snd_frame;
+            extern int n3ds_input_platform_original_model(void);
+            extern void n3ds_audio_begin_async_refill(void);
+            if(n3ds_input_platform_original_model() && game_in_progress() &&
+               !main_menu_is_active() && !game_time_get_paused() &&
+               ((++og_snd_frame & 1u) != 0)) {
+                n3ds_audio_begin_async_refill();
+            } else {
+                sound_render();
+            }
+        }
         long long audio_end=n3ds_engine_ticks();
         n3ds_frontend_trace("render");
         #ifdef HALO_N3DS_BSP_PROBE
